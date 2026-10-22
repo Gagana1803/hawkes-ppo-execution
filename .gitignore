@@ -1,0 +1,28 @@
+# data and large outputs stay out of Git (leading / = only the top-level data folder, not src/data)
+/data/
+*.pcap
+*.pcap.gz
+*.pcapng
+*.csv
+*.parquet
+*.zip
+*.gz
+# keep small result tables you choose to commit by adding them explicitly: git add -f file.csv
+
+# training artifacts
+runs/
+logs/
+*.pt
+*.zip
+models/
+
+# python / editors
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

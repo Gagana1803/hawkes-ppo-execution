@@ -1,0 +1,10 @@
+numpy
+pandas
+pyarrow
+scipy
+statsmodels
+matplotlib
+gymnasium
+stable-baselines3
+torch
+tensorboard

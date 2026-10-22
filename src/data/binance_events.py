@@ -167,12 +167,16 @@ def make_events(tr, midnight_ns):
 
 # ------------------------------------------------------------------ book checks ----
 def iso_to_ns(s):
-    x = pd.to_datetime(s, format="ISO8601", utc=True)
+    """ISO timestamps -> int64 ns. Returns (values for the good rows, mask of good rows).
+    A damaged row (e.g. a line cut by an interrupted write) becomes NaT and is dropped."""
+    x = pd.to_datetime(s, format="ISO8601", utc=True, errors="coerce")
+    ok = x.notna().to_numpy()
+    x = x[ok]
     try:
         x = x.dt.as_unit("ns")          # pandas 2+ may parse to microseconds; force nanoseconds
     except AttributeError:
         pass                            # older pandas always uses nanoseconds
-    return x.astype("int64")
+    return x.astype("int64").to_numpy(), ok
 
 
 def find(path):
@@ -188,12 +192,17 @@ def book_checks(day, midnight_ns, tr, out_dir):
 
     lat_ns = None
     if dd.exists():
-        parts = []
+        parts, bad = [], 0
         for x in pd.read_csv(dd, usecols=["receive_time_utc", "event_time_ms"], on_bad_lines="skip",
-                             chunksize=CHUNK):
+                             dtype=str, chunksize=CHUNK):
+            n0 = len(x)
             x = x.dropna()
-            parts.append(((iso_to_ns(x["receive_time_utc"]).to_numpy()
-                           - x["event_time_ms"].astype("int64").to_numpy() * 1_000_000) / 1e6).astype("float32"))
+            rt, ok = iso_to_ns(x["receive_time_utc"])
+            ev = pd.to_numeric(x["event_time_ms"], errors="coerce").to_numpy()[ok]
+            good = ~np.isnan(ev)
+            bad += n0 - int(good.sum())
+            parts.append(((rt[good] - ev[good].astype("int64") * 1_000_000) / 1e6).astype("float32"))
+        res["diffdepth_bad_rows"] = bad
         lat = np.concatenate(parts) if parts else np.array([0.0])
         lat_ns = int(np.median(lat) * 1e6)
         res.update(latency_ms_median=round(float(np.median(lat)), 1),
@@ -204,13 +213,18 @@ def book_checks(day, midnight_ns, tr, out_dir):
     if not d10.exists():
         res["note"] = (res.get("note", "") + "; no depth10 file").strip("; ")
         return res
-    ts, bids, asks = [], [], []
+    ts, bids, asks, bad = [], [], [], 0
     for b in pd.read_csv(d10, usecols=["receive_time_utc", "bid_price_1", "ask_price_1"], on_bad_lines="skip",
-                         chunksize=CHUNK):
+                         dtype=str, chunksize=CHUNK):
+        n0 = len(b)
         b = b.dropna()
-        ts.append(iso_to_ns(b["receive_time_utc"]).to_numpy())
-        bids.append(b["bid_price_1"].to_numpy(float))
-        asks.append(b["ask_price_1"].to_numpy(float))
+        rt, ok = iso_to_ns(b["receive_time_utc"])
+        bp = pd.to_numeric(b["bid_price_1"], errors="coerce").to_numpy()[ok]
+        ap = pd.to_numeric(b["ask_price_1"], errors="coerce").to_numpy()[ok]
+        good = ~(np.isnan(bp) | np.isnan(ap))
+        bad += n0 - int(good.sum())
+        ts.append(rt[good]); bids.append(bp[good]); asks.append(ap[good])
+    res["depth10_bad_rows"] = bad
     t, bid, ask = np.concatenate(ts), np.concatenate(bids), np.concatenate(asks)
     order = np.argsort(t, kind="mergesort")
     t, bid, ask = t[order], bid[order], ask[order]

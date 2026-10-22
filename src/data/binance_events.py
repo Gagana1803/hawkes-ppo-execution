@@ -46,6 +46,7 @@ ARCHIVE = BASE / "archive" / "aggTrades"     # downloaded zips
 OUT = BASE / "processed"
 URL = "https://data.binance.vision/data/spot/daily/aggTrades/{s}/{s}-aggTrades-{d}.zip"
 GAP_SEC = 1.0
+MAX_DELAY_SEC = 6 * 3600      # a snapshot cannot arrive before its event, or more than 6 h after it
 CHUNK = 200_000                              # rows per read, keeps memory low
 
 
@@ -186,64 +187,104 @@ def find(path):
 
 
 def book_checks(day, midnight_ns, tr, out_dir):
+    """Give every depth10 snapshot Binance's own time, then check gaps and trade/quote agreement.
+
+    Exchange time of a snapshot: its last_update_id is matched to the diff-depth message whose
+    update range [first_update_id, final_update_id] contains it; that message's event_time_ms is
+    Binance's clock. This stays correct even when the collector falls behind and receives data
+    late. Snapshots with no matching message fall back to receive time minus the median delay.
+    Writes <date>/BTCUSDT_depth10_exchange_time.csv.gz and <date>/BTCUSDT_book_gaps.csv.
+    """
     res = {}
     d10 = find(DATA / "depth10" / f"{SYMBOL}_depth10_{day}.csv")
     dd = find(DATA / "diffdepth" / f"{SYMBOL}_diffdepth_{day}.csv")
 
-    lat_ns = None
+    # ---- diff-depth: Binance event times and update-id ranges ----
+    lat_ns, U, u, E = 0, None, None, None
     if dd.exists():
-        parts, bad = [], 0
-        for x in pd.read_csv(dd, usecols=["receive_time_utc", "event_time_ms"], on_bad_lines="skip",
-                             dtype=str, chunksize=CHUNK):
+        Us, us, Es, lats, bad = [], [], [], [], 0
+        for x in pd.read_csv(dd, usecols=["receive_time_utc", "event_time_ms", "first_update_id", "final_update_id"],
+                             on_bad_lines="skip", dtype=str, chunksize=CHUNK):
             n0 = len(x)
             x = x.dropna()
             rt, ok = iso_to_ns(x["receive_time_utc"])
             ev = pd.to_numeric(x["event_time_ms"], errors="coerce").to_numpy()[ok]
-            good = ~np.isnan(ev)
+            fu = pd.to_numeric(x["first_update_id"], errors="coerce").to_numpy()[ok]
+            lu = pd.to_numeric(x["final_update_id"], errors="coerce").to_numpy()[ok]
+            good = ~(np.isnan(ev) | np.isnan(fu) | np.isnan(lu))
             bad += n0 - int(good.sum())
-            parts.append(((rt[good] - ev[good].astype("int64") * 1_000_000) / 1e6).astype("float32"))
+            e_ns = ev[good].astype("int64") * 1_000_000
+            Us.append(fu[good].astype("int64")); us.append(lu[good].astype("int64")); Es.append(e_ns)
+            lats.append(((rt[good] - e_ns) / 1e6).astype("float32"))
         res["diffdepth_bad_rows"] = bad
-        lat = np.concatenate(parts) if parts else np.array([0.0])
-        lat_ns = int(np.median(lat) * 1e6)
-        res.update(latency_ms_median=round(float(np.median(lat)), 1),
-                   latency_ms_p99=round(float(np.percentile(lat, 99)), 1))
+        if lats and sum(len(v) for v in lats):
+            U, u, E = np.concatenate(Us), np.concatenate(us), np.concatenate(Es)
+            lat = np.concatenate(lats)
+            order = np.argsort(u, kind="mergesort")
+            U, u, E, lat_by_u = U[order], u[order], E[order], lat[order]
+            lat_ns = int(np.median(lat) * 1e6)
+            late = lat_by_u > 1000
+            res.update(latency_ms_median=round(float(np.median(lat)), 1),
+                       latency_ms_p99=round(float(np.percentile(lat, 99)), 1),
+                       latency_ms_max=round(float(lat.max()), 1),
+                       minutes_delay_over_1s=int(len(np.unique(E[late] // 60_000_000_000))))
     else:
         res["note"] = "no diff-depth file"
 
     if not d10.exists():
         res["note"] = (res.get("note", "") + "; no depth10 file").strip("; ")
         return res
-    ts, bids, asks, bad = [], [], [], 0
-    for b in pd.read_csv(d10, usecols=["receive_time_utc", "bid_price_1", "ask_price_1"], on_bad_lines="skip",
-                         dtype=str, chunksize=CHUNK):
+
+    # ---- depth10 snapshots ----
+    ts, ids, bids, asks, bad = [], [], [], [], 0
+    for b in pd.read_csv(d10, usecols=["receive_time_utc", "last_update_id", "bid_price_1", "ask_price_1"],
+                         on_bad_lines="skip", dtype=str, chunksize=CHUNK):
         n0 = len(b)
         b = b.dropna()
         rt, ok = iso_to_ns(b["receive_time_utc"])
+        li = pd.to_numeric(b["last_update_id"], errors="coerce").to_numpy()[ok]
         bp = pd.to_numeric(b["bid_price_1"], errors="coerce").to_numpy()[ok]
         ap = pd.to_numeric(b["ask_price_1"], errors="coerce").to_numpy()[ok]
-        good = ~(np.isnan(bp) | np.isnan(ap))
+        good = ~(np.isnan(li) | np.isnan(bp) | np.isnan(ap))
         bad += n0 - int(good.sum())
-        ts.append(rt[good]); bids.append(bp[good]); asks.append(ap[good])
+        ts.append(rt[good]); ids.append(li[good].astype("int64")); bids.append(bp[good]); asks.append(ap[good])
     res["depth10_bad_rows"] = bad
-    t, bid, ask = np.concatenate(ts), np.concatenate(bids), np.concatenate(asks)
-    order = np.argsort(t, kind="mergesort")
-    t, bid, ask = t[order], bid[order], ask[order]
+    rt, lid, bid, ask = (np.concatenate(v) for v in (ts, ids, bids, asks))
 
-    # gaps, including a missing start or end of the day
-    edges = np.concatenate(([midnight_ns], t, [midnight_ns + 86_400 * 10**9]))
+    # exchange time from update ids, else receive time minus median delay
+    tb = rt - lat_ns
+    from_ids = np.zeros(len(lid), dtype=bool)
+    if u is not None and len(u):
+        j = np.searchsorted(u, lid, side="left")
+        inside = j < len(u)
+        inside[inside] &= U[j[inside]] <= lid[inside]
+        delay = np.full(len(lid), -1, dtype=np.int64)
+        delay[inside] = rt[inside] - E[j[inside]]
+        inside &= (delay >= 0) & (delay <= MAX_DELAY_SEC * 10**9)    # physically possible match only
+        tb[inside] = E[j[inside]]
+        from_ids = inside
+    res["book_time_from_ids_pct"] = round(100 * float(from_ids.mean()), 2) if len(lid) else 0.0
+    pd.DataFrame({"last_update_id": lid, "exchange_time_ns": tb, "receive_time_ns": rt,
+                  "time_source": np.where(from_ids, "update_id", "receive_minus_median_delay")}).to_csv(
+        out_dir / f"{SYMBOL}_depth10_exchange_time.csv.gz", index=False, compression="gzip")
+
+    order = np.argsort(tb, kind="mergesort")
+    tb, bid, ask = tb[order], bid[order], ask[order]
+
+    # gaps on Binance's clock, including a missing start or end of the day
+    edges = np.concatenate(([midnight_ns], tb, [midnight_ns + 86_400 * 10**9]))
     d = np.diff(edges)
     g = np.flatnonzero(d > GAP_SEC * 1e9)
     gaps = pd.DataFrame({"start_ns": edges[g], "end_ns": edges[g + 1], "seconds": d[g] / 1e9})
     gaps.to_csv(out_dir / f"{SYMBOL}_book_gaps.csv", index=False)
-    res.update(book_rows=len(t), book_gaps=len(gaps), book_gap_seconds=round(float(gaps["seconds"].sum()), 1),
+    res.update(book_rows=len(tb), book_gaps=len(gaps), book_gap_seconds=round(float(gaps["seconds"].sum()), 1),
                book_hours_covered=round((86_400 - gaps["seconds"].sum()) / 3600, 2))
 
-    # trades vs recorded best quotes: book time on Binance's clock = receive time - median delay
-    tb = t - (lat_ns or 0)
+    # trades vs the latest snapshot at most 1 s old
     tt = tr["ts_ns"]
     idx = np.searchsorted(tb, tt, side="right") - 1
-    ok = (idx >= 0)
-    ok[ok] &= (tt[ok] - tb[idx[ok]]) <= GAP_SEC * 1e9          # a quote at most 1 s old
+    ok = idx >= 0
+    ok[ok] &= (tt[ok] - tb[idx[ok]]) <= GAP_SEC * 1e9
     res["trades_in_book_gaps_pct"] = round(100 * (1 - ok.mean()), 2)
     if ok.any():
         p = tr["price"][ok]
@@ -284,7 +325,8 @@ def process_day(day, force=False):
     print(f"  {day}: {row['aggtrades']:,} aggTrades -> {row['hawkes_events']:,} events "
           f"(buy {row['buy_events']:,} / sell {row['sell_events']:,}); "
           f"book covers {row.get('book_hours_covered', '?')} h, "
-          f"delay {row.get('latency_ms_median', '?')} ms, "
+          f"delay {row.get('latency_ms_median', '?')} ms (max {row.get('latency_ms_max', '?')}), "
+          f"book time from ids {row.get('book_time_from_ids_pct', '?')}%, "
           f"side matches quote {row.get('side_matches_quote_pct', '?')}%")
     return row
 

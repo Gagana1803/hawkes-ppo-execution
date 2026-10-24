@@ -61,6 +61,7 @@ class Acc:
         lo, hi = ev.session(market)
         self.bins = np.arange(lo, hi + 1e-9, 300.0)
         self.intraday = np.zeros(len(self.bins) - 1)
+        self.intraday_days = []
         self.n_days = self.n_book_days = 0
         self.n_events = self.n_buy = 0
         self.spread_bps, self.spread_ticks = [], []
@@ -85,7 +86,9 @@ class Acc:
         self.n_events += len(t)
         self.n_buy += int((s == 1).sum())
         self.sizes.append(size)
-        self.intraday += np.histogram(t, self.bins)[0]
+        h = np.histogram(t, self.bins)[0]
+        self.intraday += h
+        self.intraday_days.append(h)
 
         d = np.diff(t)
         mid_t = (t[1:] + t[:-1]) / 2
@@ -151,13 +154,17 @@ class Acc:
                 self.absr_acf += y * len(r60)
                 self.absr_w += len(r60)
 
+    def median_intraday(self):
+        """Median across days per 5-minute bucket, so one extreme day cannot dominate."""
+        return np.median(np.vstack(self.intraday_days), axis=0) if self.intraday_days else self.intraday
+
     # ---- results ----
     def summary(self):
         cat = lambda v: np.concatenate(v) if v else np.array([np.nan])
         sb, st = cat(self.spread_bps), cat(self.spread_ticks)
         dr, dn = cat(self.dur_raw), cat(self.dur_norm)
         r60, sz = cat(self.r60), cat(self.sizes)
-        per = self.intraday / max(1, self.n_days)
+        per = self.median_intraday()
         inner = per[1:-1] if len(per) > 2 else per
         sign = self.sign_acf / max(1, self.sign_w)
         r1 = self.r1_acf / max(1, self.r1_w)
@@ -170,7 +177,7 @@ class Acc:
             "buy share %": 100 * self.n_buy / max(1, self.n_events),
             "spread median, ticks": np.nanmedian(st), "spread median, bps": np.nanmedian(sb),
             "spread p90, bps": np.nanpercentile(sb, 90),
-            "intraday max/min 5-min activity": inner.max() / inner.min() if inner.min() > 0 else np.nan,
+            "intraday max/min 5-min activity (median day)": inner.max() / inner.min() if inner.min() > 0 else np.nan,
             "inter-event CV, raw (Poisson=1)": np.nanstd(dr) / np.nanmean(dr),
             "inter-event CV, deseasonalised": np.nanstd(dn) / np.nanmean(dn),
             **{f"Fano factor {w:g}s (Poisson=1)": self.fano[w][0] / max(1, self.fano[w][1]) for w in FANO_WINDOWS},
@@ -226,8 +233,9 @@ def main():
 
     rows = []
     for m, acc in accs.items():
-        per = acc.intraday / max(1, acc.n_days)
-        rows += [{"market": NAMES[m], "bucket_start_t_sec": b, "events_per_day": c} for b, c in zip(acc.bins[:-1], per)]
+        mean, med = acc.intraday / max(1, acc.n_days), acc.median_intraday()
+        rows += [{"market": NAMES[m], "bucket_start_t_sec": b, "mean_per_day": c, "median_per_day": d}
+                 for b, c, d in zip(acc.bins[:-1], mean, med)]
     pd.DataFrame(rows).to_csv(eda / "intraday_activity.csv", index=False)
 
     try:
@@ -239,24 +247,28 @@ def main():
         return
     col = {"iex": "#1f6f8b", "binance": "#d2691e"}
 
-    fig, ax = plt.subplots(figsize=(6.5, 4))
-    for m, acc in accs.items():
-        sb = np.concatenate(acc.spread_bps) if acc.spread_bps else np.array([])
-        sb = sb[sb > 0]
-        if len(sb):
-            ax.hist(sb, bins=np.logspace(np.log10(sb.min()), np.log10(sb.max()), 60), density=True,
-                    histtype="step", lw=1.6, color=col[m], label=NAMES[m])
-    ax.set_xscale("log"); ax.set_xlabel("best bid-ask spread (bps, 1-second samples)"); ax.set_ylabel("density")
-    ax.legend(); ax.set_title("Spread distribution"); fig.tight_layout(); fig.savefig(figs / "sf_spread.png", dpi=150)
+    fig, axes = plt.subplots(1, len(accs), figsize=(6 * len(accs), 3.8), squeeze=False)
+    for ax, (m, acc) in zip(axes[0], accs.items()):
+        st = np.concatenate(acc.spread_ticks) if acc.spread_ticks else np.array([])
+        st = st[st >= 1]
+        cap = 30 if m == "iex" else 10
+        k = np.clip(st, 1, cap).astype(int)
+        share = np.bincount(k, minlength=cap + 1)[1:] / max(1, len(k)) * 100
+        ax.bar(np.arange(1, cap + 1), share, color=col[m])
+        ax.set_xlabel(f"spread (ticks of ${TICK[m]:.2f}; last bar = {cap}+)")
+        ax.set_ylabel("% of time (1-second samples)")
+        med_bps = np.nanmedian(np.concatenate(acc.spread_bps)) if acc.spread_bps else np.nan
+        ax.set_title(f"{NAMES[m]}  (median {np.nanmedian(st):.0f} ticks = {med_bps:.3g} bps)")
+    fig.suptitle("Best bid-ask spread"); fig.tight_layout(); fig.savefig(figs / "sf_spread.png", dpi=150)
 
     fig, axes = plt.subplots(1, len(accs), figsize=(6 * len(accs), 3.8), squeeze=False)
     for ax, (m, acc) in zip(axes[0], accs.items()):
-        per = acc.intraday / max(1, acc.n_days)
+        per = acc.median_intraday()
         x = acc.bins[:-1] / 3600 + (9.5 if m == "iex" else 0)
         ax.bar(x, per, width=300 / 3600, align="edge", color=col[m])
         ax.set_xlabel("hour (ET)" if m == "iex" else "hour (UTC)"); ax.set_ylabel("market orders per 5 min")
         ax.set_title(NAMES[m])
-    fig.suptitle("Intraday activity (average day)"); fig.tight_layout(); fig.savefig(figs / "sf_intraday.png", dpi=150)
+    fig.suptitle("Intraday activity (median across days)"); fig.tight_layout(); fig.savefig(figs / "sf_intraday.png", dpi=150)
 
     fig, ax = plt.subplots(figsize=(6.5, 4))
     xs = np.linspace(0, 10, 200)

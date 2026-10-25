@@ -23,6 +23,11 @@ Reward   per step: - implementation shortfall of the fills in basis points of th
          per unit of the parent order:  for a sell  sum (fill_px - arrival_mid) / arrival_mid * 1e4 * q / Q
          The episode return is therefore minus the total implementation shortfall (bps), the standard
          execution cost. Optional risk term: - phi * (inventory / Q)^2 per step (phi = 0 by default).
+         reward_mode="mtm" (for training): each step instead gets the fills measured against the current
+         mid plus the mark-to-market change of the remaining inventory until the next decision. The
+         episode sum is exactly the same implementation shortfall (so the same optimal policy), but each
+         price move is credited to the step whose inventory was exposed to it, which lowers the
+         variance of the learning signal.
 Observation (all scaled with training-day statistics):
          base (7):   time left, inventory left, spread, queue imbalance, book OFI (10 s),
                      trade-flow imbalance (10 s), mid return (10 s)
@@ -66,7 +71,8 @@ class ExecutionEnv(gym.Env):
 
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
-                 perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None):
+                 perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
+                 reward_mode="is"):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -76,7 +82,12 @@ class ExecutionEnv(gym.Env):
         self.half_life, self.exhaust_bps, self.phi = float(resilience_half_life), float(exhaust_penalty_bps), float(phi)
         self.perm_bps = float(perm_impact_bps)
         folder = Path(data_dir) if data_dir else ROOT / "data" / "processed" / "env" / market
-        self.data = {d: dict(np.load(folder / f"{d}.npz")) for d in self.days}
+        # data= lets several environments share one copy of the day files (vectorised training)
+        self.data = {d: data[d] for d in self.days} if data is not None else \
+            {d: dict(np.load(folder / f"{d}.npz")) for d in self.days}
+        if reward_mode not in ("is", "mtm"):
+            raise ValueError("reward_mode must be 'is' or 'mtm'")
+        self.reward_mode = reward_mode
         self.feat_names = BASE_FEATURES + (HAWKES_FEATURES if use_hawkes else [])
         self.stats = stats or self.feature_stats()
         hit = "bid" if side == "sell" else "ask"
@@ -182,13 +193,19 @@ class ExecutionEnv(gym.Env):
         qty = self.inventory if last else a * self.inventory
         i = self.i0 + self.k * self.decision
         reward = 0.0
+        sign = 1 if self.side == "sell" else -1
+        mid_i = 0.5 * (self.d["bid_px"][i, 0] + self.d["ask_px"][i, 0])
         if qty > 1e-12:
             q, cash = self._execute(qty, i)
             avg = cash / q
-            sign = 1 if self.side == "sell" else -1
-            reward = sign * (avg - self.arrival_mid) / self.arrival_mid * 1e4 * q / self.Q
+            ref = mid_i if self.reward_mode == "mtm" else self.arrival_mid
+            reward = sign * (avg - ref) / self.arrival_mid * 1e4 * q / self.Q
             self.inventory -= q
             self.fills.append((self.k, q, avg))
+        if self.reward_mode == "mtm" and not last:               # inventory marked to the next decision's mid
+            j = i + self.decision
+            mid_j = 0.5 * (self.d["bid_px"][j, 0] + self.d["ask_px"][j, 0])
+            reward += sign * (mid_j - mid_i) / self.arrival_mid * 1e4 * self.inventory / self.Q
         reward -= self.phi * (self.inventory / self.Q) ** 2
         self.k += 1
         done = self.k >= self.n_steps

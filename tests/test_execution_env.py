@@ -88,6 +88,24 @@ while not done:
     _, _, done, _, info = env.step([1.0 / (env.n_steps - env.k)])
 check("permanent impact raises the cost of a large order", info["shortfall_bps"] > s_mid, f"({s_mid:.3f} -> {info['shortfall_bps']:.3f} bps)")
 
+# mark-to-market reward: same episode sum as the implementation-shortfall reward, on a moving market
+tmp2 = Path(tempfile.mkdtemp())
+drift = np.cumsum(rng.normal(0, 0.01, n))
+np.savez_compressed(tmp2 / "2026-01-02.npz", t_sec=t, bid_px=bid_px + drift[:, None], bid_sz=sz, ask_px=ask_px + drift[:, None],
+                    ask_sz=sz, fresh=np.ones(n, np.int8), mid=np.full(n, 100.005, np.float32), **feats)
+sums = {}
+for mode in ("is", "mtm"):
+    env = ExecutionEnv("x", ["2026-01-02"], size_mult=3.0, perm_impact_bps=2.0, reward_mode=mode, data_dir=tmp2)
+    env.reset(options={"start": 100}); total, done, k = 0.0, False, 0
+    while not done:
+        _, r, done, _, info = env.step([[0.3, 0.0, 0.1, 0.5][k % 4]]); total += r; k += 1
+    sums[mode] = (total, info["shortfall_bps"])
+check("mark-to-market reward sums to minus the shortfall", abs(sums["mtm"][0] + sums["mtm"][1]) < 1e-9
+      and abs(sums["mtm"][1] - sums["is"][1]) < 1e-9, f"({sums['mtm'][0]:.6f} vs {-sums['is'][1]:.6f})")
+shared = {"2026-01-01": dict(np.load(tmp / "2026-01-01.npz"))}
+ea, eb = ExecutionEnv("x", ["2026-01-01"], data=shared), ExecutionEnv("x", ["2026-01-01"], data=shared)
+check("environments can share one copy of the data", ea.data["2026-01-01"] is eb.data["2026-01-01"])
+
 # observation: Hawkes features only when use_hawkes=True
 e0 = ExecutionEnv("x", ["2026-01-01"], use_hawkes=False, data_dir=tmp); e1 = ExecutionEnv("x", ["2026-01-01"], use_hawkes=True, data_dir=tmp)
 check("observation sizes 7 / 9", e0.observation_space.shape[0] == 7 and e1.observation_space.shape[0] == 9)

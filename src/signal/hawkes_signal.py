@@ -316,7 +316,7 @@ def main():
         with_book = d not in excl
         f = day_features(cfg, m, d, model, with_book)
         f.insert(0, "date", d)
-        f.to_csv(sig_dir / f"{d}.csv.gz", index=False, compression="gzip", float_format="%.6g")
+        f.to_csv(sig_dir / f"{d}.csv.gz", index=False, compression="gzip", float_format="%.10g")
         if with_book:
             parts["fit" if d in fit_days else "test"].append(f)
         print(f"  {d}: {len(f):,} seconds{'' if with_book else ' (signal only, no usable book)'}"

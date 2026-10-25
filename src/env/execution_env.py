@@ -10,7 +10,14 @@ Fills    the market order walks the displayed book at that second (10 levels). L
          already taken is removed from the best levels and recovers exponentially (half-life
          RESILIENCE_HALF_LIFE), so trading fast also hurts later fills. If the order is bigger than the
          remaining displayed depth, the rest fills EXHAUST_PENALTY_BPS beyond the 10th level.
-         Replay assumption: the agent's orders do not change the recorded market otherwise.
+         Permanent impact (optional, perm_impact_bps): every fill price is moved against us by
+         perm_impact_bps x (volume already traded + half of this child order) / Q, i.e. a linear
+         permanent impact that reaches perm_impact_bps when the whole order is done (Almgren-Chriss,
+         Huberman-Stanzl no-arbitrage form). With the half-order convention it adds exactly
+         perm_impact_bps / 2 to the shortfall of EVERY schedule: it sets realistic cost levels but
+         cannot change which strategy wins. Rankings depend on the transient part (depletion and
+         resilience), so robustness is checked over resilience_half_life (and size_mult).
+         Replay assumption: apart from this, the agent's orders do not change the recorded market.
 Reward   per step: - implementation shortfall of the fills in basis points of the arrival mid,
          per unit of the parent order:  for a sell  sum (fill_px - arrival_mid) / arrival_mid * 1e4 * q / Q
          The episode return is therefore minus the total implementation shortfall (bps), the standard
@@ -56,7 +63,7 @@ class ExecutionEnv(gym.Env):
 
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
-                 stats=None, seed=None, data_dir=None):
+                 perm_impact_bps=0.0, stats=None, seed=None, data_dir=None):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -64,6 +71,7 @@ class ExecutionEnv(gym.Env):
         self.horizon, self.decision = int(horizon), int(decision)
         self.n_steps = self.horizon // self.decision
         self.half_life, self.exhaust_bps, self.phi = float(resilience_half_life), float(exhaust_penalty_bps), float(phi)
+        self.perm_bps = float(perm_impact_bps)
         folder = Path(data_dir) if data_dir else ROOT / "data" / "processed" / "env" / market
         self.data = {d: dict(np.load(folder / f"{d}.npz")) for d in self.days}
         self.feat_names = BASE_FEATURES + (HAWKES_FEATURES if use_hawkes else [])
@@ -117,6 +125,7 @@ class ExecutionEnv(gym.Env):
         # arrival mid from the full-precision book prices (stored features are float32, too coarse for prices)
         self.arrival_mid = 0.5 * (float(self.d["bid_px"][self.i0, 0]) + float(self.d["ask_px"][self.i0, 0]))
         self.used = np.zeros(10)              # liquidity taken by us, per level index of the hit side
+        self.traded = 0.0                     # volume of the parent order already executed
         self.last_t = float(self.d["t_sec"][self.i0])
         self.fills = []
         return self._obs(), {}
@@ -130,11 +139,14 @@ class ExecutionEnv(gym.Env):
         return np.asarray(f, dtype=np.float32)
 
     def _execute(self, qty, i):
-        """Walk the book at grid index i. Returns (filled qty, cash, levels used)."""
+        """Walk the book at grid index i. Returns (filled qty, cash)."""
         t = float(self.d["t_sec"][i])
         self.used *= 0.5 ** ((t - self.last_t) / self.half_life)      # resilience of taken liquidity
         self.last_t = t
         px = self.d["bid_px"][i] if self.side == "sell" else self.d["ask_px"][i]
+        if self.perm_bps:                                            # permanent impact of our own trading
+            shift = self.perm_bps * (self.traded + 0.5 * qty) / self.Q / 1e4
+            px = px * (1 - shift if self.side == "sell" else 1 + shift)
         sz = (self.d["bid_sz"][i] if self.side == "sell" else self.d["ask_sz"][i]).astype(float)
         avail = sz.copy()
         taken = self.used.sum()                                      # our earlier takes eat the best levels first
@@ -156,6 +168,7 @@ class ExecutionEnv(gym.Env):
             sign = -1 if self.side == "sell" else 1
             cash += left * worst * (1 + sign * self.exhaust_bps / 1e4)
             self.used[-1] += left
+        self.traded += qty
         return qty, cash
 
     def step(self, action):

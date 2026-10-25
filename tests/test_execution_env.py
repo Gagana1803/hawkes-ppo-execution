@@ -56,6 +56,7 @@ for mult in (0.5, 2.0, 6.0):
     check(f"episode completes (size x{mult})", abs(env.inventory) < 1e-9 and abs(total - env.episode_return_bps()) < 1e-9,
           f"(shortfall {info['shortfall_bps']:.3f} bps)")
     if mult == 0.5: s_small = info["shortfall_bps"]
+    if mult == 2.0: s_mid = info["shortfall_bps"]
     if mult == 6.0: s_big = info["shortfall_bps"]
 check("bigger orders cost more", s_big > s_small, f"({s_small:.3f} < {s_big:.3f})")
 
@@ -63,6 +64,25 @@ check("bigger orders cost more", s_big > s_small, f"({s_small:.3f} < {s_big:.3f}
 env = ExecutionEnv("x", ["2026-01-01"], size_mult=2.0, data_dir=tmp)
 env.reset(options={"start": 0}); _, r_dump, *_ = env.step([1.0])
 check("immediate dump worse than TWAP", -r_dump > s_small, f"(dump {-r_dump:.3f} bps)")
+
+# permanent impact: adds exactly perm/2 (scaled by price/mid) to every schedule, so rankings are unchanged
+perm = 10.0
+expected = 0.005 / mid * 1e4 + 100.00 / mid * perm / 2
+costs = {}
+for name, pol in {"dump": lambda k, n: 1.0, "twap": lambda k, n: 1.0 / (n - k),
+                  "front-loaded": lambda k, n: 0.5 if k < 5 else 1.0 / (n - k)}.items():
+    env = ExecutionEnv("x", ["2026-01-01"], size_mult=0.05, perm_impact_bps=perm, data_dir=tmp)
+    env.reset(options={"start": 0}); done = False
+    while not done:
+        _, _, done, _, info = env.step([pol(env.k, env.n_steps)])
+    costs[name] = info["shortfall_bps"]
+check("permanent impact = half-spread + perm/2 for every schedule",
+      all(abs(c - expected) < 1e-9 for c in costs.values()), "(" + ", ".join(f"{k} {v:.4f}" for k, v in costs.items()) + " bps)")
+env = ExecutionEnv("x", ["2026-01-01"], size_mult=2.0, perm_impact_bps=perm, data_dir=tmp)
+obs, _ = env.reset(seed=3); done = False
+while not done:
+    _, _, done, _, info = env.step([1.0 / (env.n_steps - env.k)])
+check("permanent impact raises the cost of a large order", info["shortfall_bps"] > s_mid, f"({s_mid:.3f} -> {info['shortfall_bps']:.3f} bps)")
 
 # observation: Hawkes features only when use_hawkes=True
 e0 = ExecutionEnv("x", ["2026-01-01"], use_hawkes=False, data_dir=tmp); e1 = ExecutionEnv("x", ["2026-01-01"], use_hawkes=True, data_dir=tmp)

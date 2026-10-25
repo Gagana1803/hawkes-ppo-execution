@@ -13,7 +13,8 @@ t = np.arange(60.0, 60.0 + n)
 bid_px = np.tile(100.00 - 0.01 * np.arange(10), (n, 1)); ask_px = np.tile(100.01 + 0.01 * np.arange(10), (n, 1))
 sz = np.full((n, 10), 10.0, np.float32)
 rng = np.random.default_rng(0)
-feats = {c: rng.normal(size=n).astype(np.float32) for c in ["spread_bps", "qimb", "ofi_10", "tfi_10", "ret_10", "hawkes_net_10", "hawkes_imb"]}
+feats = {c: rng.normal(size=n).astype(np.float32) for c in ["spread_bps", "qimb", "ofi_10", "tfi_10", "ret_10", "hawkes_net_10", "hawkes_imb",
+                                                            "ofi_1", "tfi_1", "ret_1", "hawkes_net_1"]}
 np.savez_compressed(tmp / "2026-01-01.npz", t_sec=t, bid_px=bid_px, bid_sz=sz, ask_px=ask_px, ask_sz=sz,
                     fresh=np.ones(n, np.int8), mid=np.full(n, 100.005, np.float32), **feats)
 ok = True
@@ -102,6 +103,24 @@ for mode in ("is", "mtm"):
     sums[mode] = (total, info["shortfall_bps"])
 check("mark-to-market reward sums to minus the shortfall", abs(sums["mtm"][0] + sums["mtm"][1]) < 1e-9
       and abs(sums["mtm"][1] - sums["is"][1]) < 1e-9, f"({sums['mtm'][0]:.6f} vs {-sums['is'][1]:.6f})")
+# reward relative to a shadow TWAP: episode sum = TWAP shortfall - agent shortfall (same prices)
+env = ExecutionEnv("x", ["2026-01-02"], size_mult=3.0, perm_impact_bps=2.0, reward_mode="vs_twap", data_dir=tmp2)
+env.reset(options={"start": 100}); total, done, k = 0.0, False, 0
+while not done:
+    _, r, done, _, info = env.step([[0.3, 0.0, 0.1, 0.5][k % 4]]); total += r; k += 1
+tw = ExecutionEnv("x", ["2026-01-02"], size_mult=3.0, perm_impact_bps=2.0, data_dir=tmp2)
+tw.reset(options={"start": 100}); done = False
+while not done:
+    _, _, done, _, tinfo = tw.step([1.0 / (tw.n_steps - tw.k)])
+check("vs-TWAP reward sums to TWAP shortfall minus agent shortfall",
+      abs(total - (tinfo["shortfall_bps"] - info["shortfall_bps"])) < 1e-9, f"({total:.6f})")
+env = ExecutionEnv("x", ["2026-01-02"], size_mult=3.0, reward_mode="vs_twap", data_dir=tmp2)
+env.reset(options={"start": 100}); total, done = 0.0, False
+while not done:
+    _, r, done, _, _ = env.step([1.0 / (env.n_steps - env.k)]); total += r
+check("vs-TWAP reward is zero when the agent trades exactly TWAP", abs(total) < 1e-9, f"({total:.2e})")
+e1h = ExecutionEnv("x", ["2026-01-01"], use_hawkes=True, feature_horizon=1, data_dir=tmp)
+check("1-second features", e1h.feat_names == ["spread_bps", "qimb", "ofi_1", "tfi_1", "ret_1", "hawkes_net_1", "hawkes_imb"])
 shared = {"2026-01-01": dict(np.load(tmp / "2026-01-01.npz"))}
 ea, eb = ExecutionEnv("x", ["2026-01-01"], data=shared), ExecutionEnv("x", ["2026-01-01"], data=shared)
 check("environments can share one copy of the data", ea.data["2026-01-01"] is eb.data["2026-01-01"])

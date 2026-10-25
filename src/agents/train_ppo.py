@@ -6,27 +6,32 @@ except for the observation: PPO sees 7 features, Hawkes-PPO the same 7 plus the 
 
 Environment   execution_env.py with the decisions of Phases 4-5: order size Q = size_mult x median
               depth (training days), permanent impact from benchmarks.py, pure implementation-shortfall
-              objective (phi = 0). Training uses the mark-to-market reward (same episode total, lower
-              variance). Order size, feature scaling and impact all come from
-              results\benchmarks\<market>_calibration.json, i.e. from the training days only.
+              objective (phi = 0). Order size, impact and feature scaling come from the training days only.
+Reward        --reward vs_twap (default): mark-to-market reward minus that of a shadow TWAP order on the
+              same prices. Episode sum = TWAP's shortfall minus the agent's, so the optimal policy is the
+              same as for the plain shortfall, but the price noise that both share cancels out.
+              --reward mtm: plain mark-to-market reward (version 1 of this script).
 Action        a in [-1, 1] scales the TWAP rate: this step sells m / (steps left) of the remaining
-              inventory, with m = 1 + a for a < 0 (pause ... TWAP) and m = 1 + 3a for a > 0 (TWAP ... 4x).
+              inventory, m = 1 + a for a < 0 (pause ... TWAP) and m = 1 + 3a for a > 0 (TWAP ... 4x).
               a = 0 is exactly TWAP, so an untrained agent starts from the benchmark.
-Days          training on the calibration days; model selection (best checkpoint) on the evaluation
-              episodes of benchmarks.py (validation days; BTC: pseudo-validation for now). The final
-              comparison is on the test days in Phase 7.
+Decisions     --decision 10 (default, 60 decisions in 10 minutes, 10-second features) or e.g. --decision 2
+              (300 decisions, 1-second features: where the Hawkes signal added most in task 3.2).
+Days          training on the calibration days of benchmarks.py; evaluation on its evaluation episodes
+              (validation days; BTC: pseudo-validation for now). The FINAL model (fixed training budget)
+              is the reported one, so the validation number is not biased by picking a checkpoint; the
+              checkpoint that scored best on the evaluation episodes is also saved and shown, marked as
+              optimistic. The final comparison is on the test days (Phase 7).
 Logged per run (results\rl\<market>\<tag>\<agent>_seed<k>\):
               config.json (all settings, git commit, package versions, days, Q), progress.csv (SB3 training
-              log; TensorBoard too if installed), eval_history.csv, best_model.zip, final_model.zip,
-              eval_episodes.csv (best model on every evaluation episode, with TWAP on the same episode).
-              One row per run is added to results\rl\<market>\<tag>\summary.csv.
+              log; TensorBoard too if installed), eval_history.csv, final_model.zip, best_model.zip,
+              eval_episodes.csv (final model on every evaluation episode, with TWAP on the same episode),
+              result.json. One row per run in results\rl\<market>\<tag>\summary.csv.
 
 Run from the project folder (after benchmarks.py):
-    pip install stable-baselines3
-    python src\agents\train_ppo.py --market binance --quick              (2-minute smoke test)
-    python src\agents\train_ppo.py --market binance                      (both agents, seeds 0-4, x2)
-    python src\agents\train_ppo.py --market binance --size-mult 10       (robustness, tag x10)
-    python src\agents\train_ppo.py --market iex --agents hawkes --seeds 0 1
+    python src\agents\train_ppo.py --market binance --quick              (smoke test)
+    python src\agents\train_ppo.py --market binance                      (both agents, 5 seeds, 10 s)
+    python src\agents\train_ppo.py --market binance --decision 2 --timesteps 3000000
+    python src\agents\train_ppo.py --market binance --size-mult 10       (robustness)
 """
 import argparse
 import json
@@ -58,6 +63,7 @@ except ImportError:
 
 ROOT = ev.ROOT
 AGENTS = {"base": "PPO", "hawkes": "Hawkes-PPO"}
+EVAL_BATCH = 64
 
 
 # ------------------------------------------------------------------ action ----
@@ -103,43 +109,54 @@ def git_info():
         return None, None
 
 
-def env_kwargs(c, gamma, size_mult, use_hawkes):
-    Q = size_mult * c["median_depth"]
-    return dict(use_hawkes=use_hawkes, horizon=c["horizon_sec"], decision=c["decision_sec"], Q=Q,
-                stats={k: tuple(v) for k, v in c["feature_stats"].items()}, perm_impact_bps=gamma * Q, phi=0.0)
-
-
 # ------------------------------------------------------------------ evaluation ----
-def run_policy(env, episodes, act):
-    """act(obs, env) -> raw env action (fraction of remaining). Returns per-episode shortfall etc."""
+def run_policy(envs, episodes, act):
+    """Run episodes in batches over the (wrapped) envs. act(obs_batch) -> action batch."""
     rows = []
-    u = env.unwrapped
-    for day, start in episodes:
-        obs, _ = env.reset(options={"day": day, "start": int(start)})
-        done = False
-        while not done:
-            obs, _, done, _, info = env.step(act(obs, u))
-        mid = 0.5 * (u.d["bid_px"][:, 0] + u.d["ask_px"][:, 0])
-        drift = sum(q / u.Q * (u.arrival_mid - mid[u.i0 + k * u.decision]) / u.arrival_mid * 1e4 for k, q, _ in u.fills)
-        rows.append({"day": day, "start": int(start), "shortfall_bps": info["shortfall_bps"], "drift_bps": drift,
-                     "execution_bps": info["shortfall_bps"] - drift,
-                     "first_half_share": sum(q for k, q, _ in u.fills if k < u.n_steps // 2) / u.Q})
+    for b0 in range(0, len(episodes), len(envs)):
+        batch = episodes[b0:b0 + len(envs)]
+        es = envs[:len(batch)]
+        obs = np.stack([e.reset(options={"day": d, "start": int(s)})[0] for e, (d, s) in zip(es, batch)])
+        u0 = es[0].unwrapped
+        infos = [None] * len(es)
+        for _ in range(u0.n_steps):
+            acts = act(obs)
+            nxt = []
+            for j, e in enumerate(es):
+                o, _, done, _, info = e.step(acts[j])
+                nxt.append(o)
+                if done:
+                    infos[j] = info
+            obs = np.stack(nxt)
+        for e, info, (d, s) in zip(es, infos, batch):
+            u = e.unwrapped
+            mid = 0.5 * (u.d["bid_px"][:, 0] + u.d["ask_px"][:, 0])
+            drift = sum(q / u.Q * (u.arrival_mid - mid[u.i0 + k * u.decision]) / u.arrival_mid * 1e4 for k, q, _ in u.fills)
+            rows.append({"day": d, "start": int(s), "shortfall_bps": info["shortfall_bps"], "drift_bps": drift,
+                         "execution_bps": info["shortfall_bps"] - drift,
+                         "first_half_share": sum(q for k, q, _ in u.fills if k < u.n_steps // 2) / u.Q})
     return pd.DataFrame(rows)
 
 
-def evaluate_model(model, env, episodes):
-    return run_policy(env, episodes, lambda obs, u: model.predict(obs, deterministic=True)[0])
+def evaluate_model(model, envs, episodes):
+    return run_policy(envs, episodes, lambda O: model.predict(O, deterministic=True)[0])
 
 
-def twap(env_raw, episodes):
-    return run_policy(env_raw, episodes, lambda obs, u: np.array([1.0 / (u.n_steps - u.k)], np.float32))
+def twap(envs, episodes):
+    return run_policy(envs, episodes, lambda O: np.zeros((len(O), 1), np.float32))     # a = 0 is TWAP
+
+
+def paired(r, twap_df):
+    d = r.shortfall_bps.to_numpy() - twap_df.shortfall_bps.to_numpy()
+    sd = d.std(ddof=1)
+    return float(d.mean()), float(d.mean() / (sd / np.sqrt(len(d)))) if sd > 0 else np.nan
 
 
 class EvalHistory(BaseCallback):
-    def __init__(self, eval_env, episodes, every, run_dir, twap_mean):
+    def __init__(self, envs, episodes, every, run_dir, twap_df):
         super().__init__()
-        self.eval_env, self.episodes, self.every, self.run_dir = eval_env, episodes, every, run_dir
-        self.best, self.rows, self.next, self.twap_mean = np.inf, [], every, twap_mean
+        self.envs, self.episodes, self.every, self.run_dir, self.twap_df = envs, episodes, every, run_dir, twap_df
+        self.best, self.rows, self.next = np.inf, [], every
 
     def _on_step(self):
         if self.num_timesteps >= self.next:
@@ -148,13 +165,13 @@ class EvalHistory(BaseCallback):
         return True
 
     def _evaluate(self):
-        r = evaluate_model(self.model, self.eval_env, self.episodes)
+        r = evaluate_model(self.model, self.envs, self.episodes)
         m = float(r.shortfall_bps.mean())
-        self.rows.append({"timesteps": self.num_timesteps, "val_shortfall_mean": m,
-                          "val_minus_twap": m - self.twap_mean, "first_half_share": r.first_half_share.mean()})
+        diff, t = paired(r, self.twap_df)
+        self.rows.append({"timesteps": self.num_timesteps, "val_shortfall_mean": m, "val_minus_twap": diff,
+                          "t_vs_twap": t, "first_half_share": r.first_half_share.mean()})
         pd.DataFrame(self.rows).to_csv(self.run_dir / "eval_history.csv", index=False)
-        self.logger.record("eval/val_shortfall_mean", m)
-        self.logger.record("eval/val_minus_twap", m - self.twap_mean)
+        self.logger.record("eval/val_minus_twap", diff)
         if m < self.best:
             self.best = m
             self.model.save(self.run_dir / "best_model")
@@ -165,22 +182,23 @@ class EvalHistory(BaseCallback):
 
 
 # ------------------------------------------------------------------ one run ----
-def train_one(a, c, gamma, episodes, train_data, eval_data, agent, seed, out_root, twap_df):
+def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out_root, twap_df):
     name = f"{agent}_seed{seed}"
     run_dir = out_root / name
-    if (run_dir / "eval_episodes.csv").exists() and not a.force:
+    if (run_dir / "result.json").exists() and not a.force:
         print(f"  {name}: already done (use --force to retrain)")
         return pd.read_json(run_dir / "result.json", typ="series").to_dict()
     run_dir.mkdir(parents=True, exist_ok=True)
-    kw = env_kwargs(c, gamma, a.size_mult, agent == "hawkes")
+    kw = dict(kw_common, use_hawkes=agent == "hawkes")
     commit, dirty = git_info()
     config = {"agent": AGENTS[agent], "seed": seed, "market": a.market, "tag": a.tag, "size_mult": a.size_mult,
-              "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": "mtm", "action": "TWAP-relative, m in [0, 4]",
+              "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward, "action": "TWAP-relative, m in [0, 4]",
               "ppo": dict(learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochs, gamma=a.gamma,
                           gae_lambda=a.gae, ent_coef=a.ent, clip_range=a.clip, log_std_init=a.log_std_init, net=a.net),
               "env": {k: v for k, v in kw.items() if k != "stats"}, "feature_stats": kw["stats"],
               "train_days": c["calibration_days"], "eval_days": c["evaluation_days"], "eval_label": c["evaluation_label"],
-              "n_eval_episodes": len(episodes), "git_commit": commit, "git_src_uncommitted_changes": dirty,
+              "n_eval_episodes": len(episodes), "reported_model": "final", "git_commit": commit,
+              "git_src_uncommitted_changes": dirty,
               "versions": {"python": platform.python_version(), "numpy": np.__version__, "torch": torch.__version__,
                            "stable_baselines3": __import__("stable_baselines3").__version__, "gymnasium": gym.__version__},
               "started": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -189,12 +207,12 @@ def train_one(a, c, gamma, episodes, train_data, eval_data, agent, seed, out_roo
 
     def make(i):
         def _f():
-            e = ExecutionEnv(a.market, list(train_data), data=train_data, seed=seed * 1000 + i, reward_mode="mtm", **kw)
+            e = ExecutionEnv(a.market, list(train_data), data=train_data, seed=seed * 1000 + i, reward_mode=a.reward, **kw)
             return Monitor(TwapRelative(e))
         return _f
     venv = DummyVecEnv([make(i) for i in range(a.n_envs)])
     venv.seed(seed)
-    eval_env = TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, **kw))
+    eval_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, **kw)) for _ in range(EVAL_BATCH)]
     model = PPO("MlpPolicy", venv, learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochs,
                 gamma=a.gamma, gae_lambda=a.gae, ent_coef=a.ent, clip_range=a.clip, seed=seed, device="cpu", verbose=0,
                 policy_kwargs=dict(net_arch=list(a.net), log_std_init=a.log_std_init))
@@ -206,24 +224,25 @@ def train_one(a, c, gamma, episodes, train_data, eval_data, agent, seed, out_roo
         pass
     model.set_logger(configure(str(run_dir), fmts))
     t0 = time.time()
-    cb = EvalHistory(eval_env, episodes, a.eval_freq, run_dir, float(twap_df.shortfall_bps.mean()))
+    cb = EvalHistory(eval_envs, episodes, a.eval_freq, run_dir, twap_df)
     model.learn(total_timesteps=a.timesteps, callback=cb)
     model.save(run_dir / "final_model")
-    best = PPO.load(run_dir / "best_model", device="cpu")
-    r = evaluate_model(best, eval_env, episodes)
+    r = evaluate_model(model, eval_envs, episodes)
     r["twap_shortfall_bps"] = twap_df["shortfall_bps"].to_numpy()
     r.to_csv(run_dir / "eval_episodes.csv", index=False, float_format="%.6g")
-    d = r.shortfall_bps - r.twap_shortfall_bps
+    diff, t = paired(r, twap_df)
     hist = pd.DataFrame(cb.rows)
-    res = {"agent": AGENTS[agent], "seed": seed, "best_timesteps": int(hist.loc[hist.val_shortfall_mean.idxmin(), "timesteps"]),
-           "val_shortfall_mean": r.shortfall_bps.mean(), "val_shortfall_std": r.shortfall_bps.std(),
-           "twap_shortfall_mean": r.twap_shortfall_bps.mean(), "diff_vs_twap": d.mean(),
-           "diff_t": d.mean() / (d.std(ddof=1) / np.sqrt(len(d))) if d.std() > 0 else np.nan,
-           "first_half_share": r.first_half_share.mean(), "minutes": (time.time() - t0) / 60, "git_commit": commit}
+    best = hist.loc[hist.val_shortfall_mean.idxmin()]
+    res = {"agent": AGENTS[agent], "seed": seed,
+           "final_shortfall_mean": r.shortfall_bps.mean(), "final_shortfall_std": r.shortfall_bps.std(),
+           "twap_shortfall_mean": twap_df.shortfall_bps.mean(), "final_diff_vs_twap": diff, "final_t": t,
+           "final_first_half_share": r.first_half_share.mean(),
+           "best_ckpt_diff_vs_twap_optimistic": best.val_minus_twap, "best_ckpt_timesteps": int(best.timesteps),
+           "minutes": (time.time() - t0) / 60, "git_commit": commit}
     pd.Series(res).to_json(run_dir / "result.json")
-    print(f"  {name}: validation shortfall {res['val_shortfall_mean']:.3f} bps vs TWAP {res['twap_shortfall_mean']:.3f} "
-          f"(diff {res['diff_vs_twap']:+.3f}, t {res['diff_t']:.2f}), best at {res['best_timesteps']:,} steps, "
-          f"{res['minutes']:.1f} min")
+    print(f"  {name}: final model {res['final_shortfall_mean']:.3f} bps vs TWAP {res['twap_shortfall_mean']:.3f} "
+          f"(diff {diff:+.3f}, t {t:.2f}); best checkpoint {best.val_minus_twap:+.3f} at {int(best.timesteps):,} "
+          f"(optimistic); {res['minutes']:.1f} min")
     return res
 
 
@@ -234,13 +253,17 @@ def main():
     ap.add_argument("--agents", nargs="*", default=["base", "hawkes"], choices=list(AGENTS))
     ap.add_argument("--seeds", type=int, nargs="*", default=None, help="default: [seeds] in config.toml")
     ap.add_argument("--size-mult", type=float, default=2.0)
-    ap.add_argument("--tag", default=None, help="results subfolder (default x<size-mult>)")
+    ap.add_argument("--decision", type=int, default=10, help="seconds between decisions")
+    ap.add_argument("--feature-horizon", type=int, default=None, choices=[1, 10],
+                    help="default: 1 for decisions <= 2 s, else 10")
+    ap.add_argument("--reward", default="vs_twap", choices=["vs_twap", "mtm"])
+    ap.add_argument("--tag", default=None, help="results subfolder (default x<size>_d<decision>_<reward>)")
     ap.add_argument("--timesteps", type=int, default=1_000_000)
     ap.add_argument("--n-envs", type=int, default=8)
     ap.add_argument("--eval-freq", type=int, default=100_000)
     ap.add_argument("--lr", type=float, default=3e-4)
-    ap.add_argument("--n-steps", type=int, default=480, help="steps per environment per update (8 episodes)")
-    ap.add_argument("--batch", type=int, default=240)
+    ap.add_argument("--n-steps", type=int, default=None, help="steps per env per update (default: 8 episodes)")
+    ap.add_argument("--batch", type=int, default=None, help="minibatch (default: 1/16 of a rollout)")
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--gamma", type=float, default=1.0)
     ap.add_argument("--gae", type=float, default=0.95)
@@ -252,30 +275,40 @@ def main():
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     cfg = ev.load_config()
+    c, gamma, episodes = load_calibration(a.market)
+    n_ep_steps = c["horizon_sec"] // a.decision
+    a.feature_horizon = a.feature_horizon or (1 if a.decision <= 2 else 10)
+    a.n_steps = a.n_steps or 8 * n_ep_steps
+    a.batch = a.batch or max(32, a.n_steps * a.n_envs // 16)
     if a.quick:
         a.timesteps, a.eval_freq, a.seeds = 20_000, 10_000, [0]
         a.tag = a.tag or "quick"
+        episodes = episodes[:: max(1, len(episodes) // 100)]
     a.seeds = a.seeds if a.seeds is not None else list(cfg.get("seeds", {}).get("values", [0, 1, 2, 3, 4]))
-    a.tag = a.tag or f"x{a.size_mult:g}"
+    a.tag = a.tag or f"x{a.size_mult:g}_d{a.decision}_{a.reward}"
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
 
-    c, gamma, episodes = load_calibration(a.market)
-    if a.quick:
-        episodes = episodes[:: max(1, len(episodes) // 100)]
-    print(f"{a.market}: train {len(c['calibration_days'])} days, select on {len(episodes)} episodes "
-          f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; "
-          f"{a.timesteps:,} steps per run; agents {[AGENTS[x] for x in a.agents]}; seeds {a.seeds}")
     train_data = load_days(a.market, c["calibration_days"])
     eval_data = load_days(a.market, c["evaluation_days"])
+    Q = a.size_mult * c["median_depth"]
+    kw_common = dict(horizon=c["horizon_sec"], decision=a.decision, Q=Q, perm_impact_bps=gamma * Q, phi=0.0,
+                     feature_horizon=a.feature_horizon)
+    # feature scaling from the training days (all candidate features), shared by every environment
+    kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True, **kw_common).stats
+    print(f"{a.market}: train {len(c['calibration_days'])} days, evaluate on {len(episodes)} episodes "
+          f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; decision every {a.decision} s "
+          f"({n_ep_steps} steps, {a.feature_horizon}-s features); reward {a.reward}; {a.timesteps:,} steps per run; "
+          f"agents {[AGENTS[x] for x in a.agents]}; seeds {a.seeds}")
     out_root = ROOT / "results" / "rl" / a.market / a.tag
     out_root.mkdir(parents=True, exist_ok=True)
-    tw_env = ExecutionEnv(a.market, list(eval_data), data=eval_data, **env_kwargs(c, gamma, a.size_mult, True))
-    twap_df = twap(tw_env, episodes)
+    tw_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, use_hawkes=True, **kw_common))
+               for _ in range(EVAL_BATCH)]
+    twap_df = twap(tw_envs, episodes)
     print(f"  TWAP on the same episodes: {twap_df.shortfall_bps.mean():.3f} bps")
     rows = []
     for seed in a.seeds:
         for agent in a.agents:
-            rows.append(train_one(a, c, gamma, episodes, train_data, eval_data, agent, seed, out_root, twap_df))
+            rows.append(train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out_root, twap_df))
     s = pd.DataFrame(rows)
     f = out_root / "summary.csv"
     if f.exists():
@@ -284,11 +317,13 @@ def main():
         s = pd.concat([old, s])
     s = s.sort_values(["agent", "seed"])
     s.to_csv(f, index=False)
-    pd.set_option("display.width", 200)
-    print(f"\n================ {a.market} {a.tag}: validation results (model selection set, not the test) ================")
-    print(s.round(4).to_string(index=False))
+    pd.set_option("display.width", 220)
+    pd.set_option("display.max_columns", 30)
+    print(f"\n================ {a.market} {a.tag}: final models on the evaluation episodes ================")
+    print(s.drop(columns=["git_commit"]).round(4).to_string(index=False))
     print("\nmean over seeds:")
-    print(s.groupby("agent")[["val_shortfall_mean", "diff_vs_twap", "diff_t", "first_half_share"]].mean().round(4).to_string())
+    print(s.groupby("agent")[["final_shortfall_mean", "final_diff_vs_twap", "final_t", "final_first_half_share",
+                              "best_ckpt_diff_vs_twap_optimistic"]].mean().round(4).to_string())
     print(f"\nRuns in {out_root}")
 
 

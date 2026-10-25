@@ -28,6 +28,14 @@ Reward   per step: - implementation shortfall of the fills in basis points of th
          episode sum is exactly the same implementation shortfall (so the same optimal policy), but each
          price move is credited to the step whose inventory was exposed to it, which lowers the
          variance of the learning signal.
+         reward_mode="vs_twap" (for training): the mark-to-market reward minus that of a shadow TWAP
+         order executed on the same prices (with its own depletion, not affected by the agent). The
+         episode sum is TWAP's shortfall minus ours; since TWAP's part does not depend on the agent's
+         actions the optimal policy is unchanged, but most of the price noise cancels: what is left is
+         the price risk of deviating from TWAP. The market itself is shared, so this is the paired
+         comparison of the evaluation built into the learning signal.
+Features feature_horizon=10 (default): OFI, trade-flow imbalance, mid return and Hawkes expected net flow
+         over 10 s; feature_horizon=1: the same over 1 s (for 1-2 s decisions).
 Observation (all scaled with training-day statistics):
          base (7):   time left, inventory left, spread, queue imbalance, book OFI (10 s),
                      trade-flow imbalance (10 s), mid return (10 s)
@@ -59,6 +67,17 @@ BASE_FEATURES = ["spread_bps", "qimb", "ofi_10", "tfi_10", "ret_10"]
 HAWKES_FEATURES = ["hawkes_net_10", "hawkes_imb"]
 
 
+def feature_names(horizon=10):
+    """Observation features whose look-back / forecast horizon matches the decision interval (1 or 10 s)."""
+    h = int(horizon)
+    if h not in (1, 10):
+        raise ValueError("feature_horizon must be 1 or 10")
+    return ["spread_bps", "qimb", f"ofi_{h}", f"tfi_{h}", f"ret_{h}"], [f"hawkes_net_{h}", "hawkes_imb"]
+
+
+ALL_FEATURES = sorted(set(sum((sum(feature_names(h), []) for h in (1, 10)), [])))
+
+
 def make_days(market, split, cfg=None):
     cfg = cfg or ev.load_config()
     sets = {"train": ("train",), "validation": ("validation",), "test": ("test",)}[split]
@@ -72,7 +91,7 @@ class ExecutionEnv(gym.Env):
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
                  perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
-                 reward_mode="is"):
+                 reward_mode="is", feature_horizon=10):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -85,10 +104,11 @@ class ExecutionEnv(gym.Env):
         # data= lets several environments share one copy of the day files (vectorised training)
         self.data = {d: data[d] for d in self.days} if data is not None else \
             {d: dict(np.load(folder / f"{d}.npz")) for d in self.days}
-        if reward_mode not in ("is", "mtm"):
-            raise ValueError("reward_mode must be 'is' or 'mtm'")
+        if reward_mode not in ("is", "mtm", "vs_twap"):
+            raise ValueError("reward_mode must be 'is', 'mtm' or 'vs_twap'")
         self.reward_mode = reward_mode
-        self.feat_names = BASE_FEATURES + (HAWKES_FEATURES if use_hawkes else [])
+        base, hawkes = feature_names(feature_horizon)
+        self.feat_names = base + (hawkes if use_hawkes else [])
         self.stats = stats or self.feature_stats()
         hit = "bid" if side == "sell" else "ask"
         depth = np.concatenate([d[f"{hit}_sz"][:, :10].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
@@ -104,7 +124,9 @@ class ExecutionEnv(gym.Env):
     # ---------------- setup helpers ----------------
     def feature_stats(self):
         st = {}
-        for c in BASE_FEATURES + HAWKES_FEATURES:
+        for c in ALL_FEATURES:
+            if not any(c in d for d in self.data.values()):
+                continue
             x = np.concatenate([d[c][np.isfinite(d[c])] for d in self.data.values() if c in d])
             lo, hi = np.percentile(x, [1, 99]) if len(x) else (0, 1)
             x = np.clip(x, lo, hi)
@@ -138,11 +160,10 @@ class ExecutionEnv(gym.Env):
         self.inventory = self.Q
         # arrival mid from the full-precision book prices (stored features are float32, too coarse for prices)
         self.arrival_mid = 0.5 * (float(self.d["bid_px"][self.i0, 0]) + float(self.d["ask_px"][self.i0, 0]))
-        self.used = np.zeros(self.d["bid_px"].shape[1])   # liquidity taken by us, per level of the hit side
-        self.traded = 0.0                     # volume of the parent order already executed
-        self.exhausted = 0.0                  # volume filled beyond the displayed depth
-        self.last_t = float(self.d["t_sec"][self.i0])
-        self.fills = []
+        self._st = self._new_book_state()     # our depletion / traded volume
+        self._tw = self._new_book_state()     # the same for a shadow TWAP order (reward_mode="vs_twap")
+        self.tw_inventory = self.Q
+        self.fills, self.tw_fills = [], []
         return self._obs(), {}
 
     def _obs(self):
@@ -153,18 +174,23 @@ class ExecutionEnv(gym.Env):
             f.append((np.clip(self.d[c][i], lo, hi) - m) / s)
         return np.asarray(f, dtype=np.float32)
 
-    def _execute(self, qty, i):
-        """Walk the book at grid index i. Returns (filled qty, cash)."""
+    def _new_book_state(self):
+        return {"used": np.zeros(self.d["bid_px"].shape[1]),     # liquidity taken, per level of the hit side
+                "last_t": float(self.d["t_sec"][self.i0]), "traded": 0.0, "exhausted": 0.0}
+
+    def _execute(self, qty, i, st=None):
+        """Walk the book at grid index i with book state st (default: ours). Returns (filled qty, cash)."""
+        st = self._st if st is None else st
         t = float(self.d["t_sec"][i])
-        self.used *= 0.5 ** ((t - self.last_t) / self.half_life)      # resilience of taken liquidity
-        self.last_t = t
+        st["used"] *= 0.5 ** ((t - st["last_t"]) / self.half_life)  # resilience of taken liquidity
+        st["last_t"] = t
         px = self.d["bid_px"][i] if self.side == "sell" else self.d["ask_px"][i]
         if self.perm_bps:                                            # permanent impact of our own trading
-            shift = self.perm_bps * (self.traded + 0.5 * qty) / self.Q / 1e4
+            shift = self.perm_bps * (st["traded"] + 0.5 * qty) / self.Q / 1e4
             px = px * (1 - shift if self.side == "sell" else 1 + shift)
         sz = (self.d["bid_sz"][i] if self.side == "sell" else self.d["ask_sz"][i]).astype(float)
         avail = sz.copy()
-        taken = self.used.sum()                                      # our earlier takes eat the best levels first
+        taken = st["used"].sum()                                     # our earlier takes eat the best levels first
         for L in range(len(avail)):
             cut = min(avail[L], taken)
             avail[L] -= cut
@@ -176,15 +202,15 @@ class ExecutionEnv(gym.Env):
             q = min(left, avail[L])
             if q > 0:
                 cash += q * px[L]
-                self.used[L] += q
+                st["used"][L] += q
                 left -= q
         if left > 1e-12:                                             # beyond displayed depth
             worst = px[np.isfinite(px)][-1] if np.isfinite(px).any() else self.arrival_mid
             sign = -1 if self.side == "sell" else 1
             cash += left * worst * (1 + sign * self.exhaust_bps / 1e4)
-            self.used[-1] += left
-            self.exhausted += left
-        self.traded += qty
+            st["used"][-1] += left
+            st["exhausted"] += left
+        st["traded"] += qty
         return qty, cash
 
     def step(self, action):
@@ -195,24 +221,35 @@ class ExecutionEnv(gym.Env):
         reward = 0.0
         sign = 1 if self.side == "sell" else -1
         mid_i = 0.5 * (self.d["bid_px"][i, 0] + self.d["ask_px"][i, 0])
+        mtm = self.reward_mode in ("mtm", "vs_twap")
+        mid_j = 0.5 * (self.d["bid_px"][i + self.decision, 0] + self.d["ask_px"][i + self.decision, 0]) \
+            if mtm and not last else mid_i
+        scale = 1e4 / self.arrival_mid / self.Q
         if qty > 1e-12:
             q, cash = self._execute(qty, i)
             avg = cash / q
-            ref = mid_i if self.reward_mode == "mtm" else self.arrival_mid
-            reward = sign * (avg - ref) / self.arrival_mid * 1e4 * q / self.Q
+            ref = mid_i if mtm else self.arrival_mid
+            reward = sign * (avg - ref) * q * scale
             self.inventory -= q
             self.fills.append((self.k, q, avg))
-        if self.reward_mode == "mtm" and not last:               # inventory marked to the next decision's mid
-            j = i + self.decision
-            mid_j = 0.5 * (self.d["bid_px"][j, 0] + self.d["ask_px"][j, 0])
-            reward += sign * (mid_j - mid_i) / self.arrival_mid * 1e4 * self.inventory / self.Q
+        if mtm and not last:                                     # inventory marked to the next decision's mid
+            reward += sign * (mid_j - mid_i) * self.inventory * scale
+        if self.reward_mode == "vs_twap":                        # minus the same for a shadow TWAP order
+            qt = self.tw_inventory if last else self.tw_inventory / (self.n_steps - self.k)
+            if qt > 1e-12:
+                qt, cash_t = self._execute(qt, i, self._tw)
+                reward -= sign * (cash_t / qt - mid_i) * qt * scale
+                self.tw_inventory -= qt
+                self.tw_fills.append((self.k, qt, cash_t / qt))
+            if not last:
+                reward -= sign * (mid_j - mid_i) * self.tw_inventory * scale
         reward -= self.phi * (self.inventory / self.Q) ** 2
         self.k += 1
         done = self.k >= self.n_steps
         info = {}
         if done:
             info = {"shortfall_bps": -self.episode_return_bps(), "day": self.day, "start": self.i0,
-                    "beyond_depth_share": self.exhausted / self.Q}
+                    "beyond_depth_share": self._st["exhausted"] / self.Q}
         return (self._obs() if not done else np.zeros(self.observation_space.shape, np.float32)), reward, done, False, info
 
     def episode_return_bps(self):

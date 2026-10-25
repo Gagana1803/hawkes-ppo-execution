@@ -41,7 +41,7 @@ def simulate(T=23400.0, seed=0):
     return np.array(out_t), np.array(out_d), mu
 class Fake(H.DaySet):
     def __init__(self, days):
-        self.market, self.days, self.lo, self.hi, self.nb = "iex", [f"d{i}" for i in range(len(days))], 0.0, 23400.0, 13
+        self.market, self.days, self.lo, self.hi, self.nb, self.block = "iex", [f"d{i}" for i in range(len(days))], 0.0, 23400.0, 13, 1800.0
         self.t = [d[0] for d in days]; self.dim = [d[1] for d in days]; self.n_events = sum(len(x) for x in self.t)
 t0 = time.time()
 sims = [simulate(seed=s) for s in range(4)]

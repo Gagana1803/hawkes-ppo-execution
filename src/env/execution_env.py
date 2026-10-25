@@ -28,7 +28,9 @@ Observation (all scaled with training-day statistics):
          hawkes (2): expected net order flow over the next 10 s (hawkes_net_10), intensity imbalance
          use_hawkes=False gives the baseline agent; True adds the two Hawkes features. Nothing else differs.
 Parent order size Q = size_mult x median displayed depth on the side being hit (10 levels, training
-         days), so AAPL and BTC orders are comparable relative to their own liquidity.
+         days), so AAPL and BTC orders are comparable relative to their own liquidity. For validation /
+         test environments pass Q= and stats= from the training environment, so nothing is re-estimated
+         on held-out days.
 
 Usage:
     from execution_env import ExecutionEnv, make_days
@@ -63,7 +65,7 @@ class ExecutionEnv(gym.Env):
 
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
-                 perm_impact_bps=0.0, stats=None, seed=None, data_dir=None):
+                 perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -78,7 +80,7 @@ class ExecutionEnv(gym.Env):
         self.stats = stats or self.feature_stats()
         hit = "bid" if side == "sell" else "ask"
         depth = np.concatenate([d[f"{hit}_sz"].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
-        self.Q = float(size_mult * np.median(depth[depth > 0]))
+        self.Q = float(Q) if Q else float(size_mult * np.median(depth[depth > 0]))
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 + len(self.feat_names),), dtype=np.float32)
         self.action_space = spaces.Box(0.0, 1.0, shape=(1,), dtype=np.float32)
         self._rng = np.random.default_rng(seed)
@@ -126,6 +128,7 @@ class ExecutionEnv(gym.Env):
         self.arrival_mid = 0.5 * (float(self.d["bid_px"][self.i0, 0]) + float(self.d["ask_px"][self.i0, 0]))
         self.used = np.zeros(10)              # liquidity taken by us, per level index of the hit side
         self.traded = 0.0                     # volume of the parent order already executed
+        self.exhausted = 0.0                  # volume filled beyond the displayed depth
         self.last_t = float(self.d["t_sec"][self.i0])
         self.fills = []
         return self._obs(), {}
@@ -168,6 +171,7 @@ class ExecutionEnv(gym.Env):
             sign = -1 if self.side == "sell" else 1
             cash += left * worst * (1 + sign * self.exhaust_bps / 1e4)
             self.used[-1] += left
+            self.exhausted += left
         self.traded += qty
         return qty, cash
 
@@ -189,7 +193,8 @@ class ExecutionEnv(gym.Env):
         done = self.k >= self.n_steps
         info = {}
         if done:
-            info = {"shortfall_bps": -self.episode_return_bps(), "day": self.day, "start": self.i0}
+            info = {"shortfall_bps": -self.episode_return_bps(), "day": self.day, "start": self.i0,
+                    "beyond_depth_share": self.exhausted / self.Q}
         return (self._obs() if not done else np.zeros(self.observation_space.shape, np.float32)), reward, done, False, info
 
     def episode_return_bps(self):

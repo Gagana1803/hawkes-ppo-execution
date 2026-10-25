@@ -45,6 +45,10 @@ env = ExecutionEnv("x", ["2026-01-01"], size_mult=1.5, exhaust_penalty_bps=50, d
 env.reset(options={"start": 0}); _, r, *_ = env.step([1.0])
 cash = sum(10 * (100.00 - 0.01 * L) for L in range(10)) + 50 * 99.91 * (1 - 50 / 1e4)
 check("depth exhaustion penalty", abs(-r - (mid - cash / 150) / mid * 1e4) < 1e-9, f"({-r:.3f} bps)")
+for _ in range(env.n_steps - 1):
+    *_, info = env.step([1.0])
+check("share filled beyond displayed depth reported", abs(info["beyond_depth_share"] - 50 / 150) < 1e-12)
+check("fixed Q for held-out days", ExecutionEnv("x", ["2026-01-01"], Q=7.0, data_dir=tmp).Q == 7.0)
 
 # full episode: TWAP-like policy finishes the order; return = minus total shortfall; market impact monotone
 for mult in (0.5, 2.0, 6.0):

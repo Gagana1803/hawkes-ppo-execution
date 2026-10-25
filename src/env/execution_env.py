@@ -6,10 +6,11 @@ DECISION seconds (default 10 s -> 60 decisions). Each decision sends a market or
 
 Action   a in [0, 1]: fraction of the REMAINING inventory to trade now. At the last decision the
          remainder is traded whatever the action (the order must be completed).
-Fills    the market order walks the displayed book at that second (10 levels). Liquidity the agent has
+Fills    the market order walks the book at that second: 10 displayed levels (BTC: plus 13 depth buckets
+         out to 30 bps rebuilt from the diff-depth stream, binance_deep_book.py). Liquidity the agent has
          already taken is removed from the best levels and recovers exponentially (half-life
-         RESILIENCE_HALF_LIFE), so trading fast also hurts later fills. If the order is bigger than the
-         remaining displayed depth, the rest fills EXHAUST_PENALTY_BPS beyond the 10th level.
+         RESILIENCE_HALF_LIFE), so trading fast also hurts later fills. If the order is bigger than all
+         the depth in the file, the rest fills EXHAUST_PENALTY_BPS beyond the last level.
          Permanent impact (optional, perm_impact_bps): every fill price is moved against us by
          perm_impact_bps x (volume already traded + half of this child order) / Q, i.e. a linear
          permanent impact that reaches perm_impact_bps when the whole order is done (Almgren-Chriss,
@@ -27,7 +28,7 @@ Observation (all scaled with training-day statistics):
                      trade-flow imbalance (10 s), mid return (10 s)
          hawkes (2): expected net order flow over the next 10 s (hawkes_net_10), intensity imbalance
          use_hawkes=False gives the baseline agent; True adds the two Hawkes features. Nothing else differs.
-Parent order size Q = size_mult x median displayed depth on the side being hit (10 levels, training
+Parent order size Q = size_mult x median displayed depth on the side being hit (first 10 levels, training
          days), so AAPL and BTC orders are comparable relative to their own liquidity. For validation /
          test environments pass Q= and stats= from the training environment, so nothing is re-estimated
          on held-out days.
@@ -79,7 +80,7 @@ class ExecutionEnv(gym.Env):
         self.feat_names = BASE_FEATURES + (HAWKES_FEATURES if use_hawkes else [])
         self.stats = stats or self.feature_stats()
         hit = "bid" if side == "sell" else "ask"
-        depth = np.concatenate([d[f"{hit}_sz"].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
+        depth = np.concatenate([d[f"{hit}_sz"][:, :10].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
         self.Q = float(Q) if Q else float(size_mult * np.median(depth[depth > 0]))
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 + len(self.feat_names),), dtype=np.float32)
         self.action_space = spaces.Box(0.0, 1.0, shape=(1,), dtype=np.float32)
@@ -126,7 +127,7 @@ class ExecutionEnv(gym.Env):
         self.inventory = self.Q
         # arrival mid from the full-precision book prices (stored features are float32, too coarse for prices)
         self.arrival_mid = 0.5 * (float(self.d["bid_px"][self.i0, 0]) + float(self.d["ask_px"][self.i0, 0]))
-        self.used = np.zeros(10)              # liquidity taken by us, per level index of the hit side
+        self.used = np.zeros(self.d["bid_px"].shape[1])   # liquidity taken by us, per level of the hit side
         self.traded = 0.0                     # volume of the parent order already executed
         self.exhausted = 0.0                  # volume filled beyond the displayed depth
         self.last_t = float(self.d["t_sec"][self.i0])

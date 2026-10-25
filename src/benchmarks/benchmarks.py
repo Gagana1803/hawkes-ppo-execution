@@ -279,6 +279,9 @@ def main():
     # ---------------- 1. calibration ----------------
     sigma, n_sig = volatility(cenv.data)
     perm = permanent_impact(cfg, a.market, cenv.data)
+    # an insignificant or negative estimate is set to 0 (no permanent impact); it only shifts cost levels
+    gamma = perm["gamma_bps_per_unit"] if (perm["gamma_t"] > 2 and perm["gamma_bps_per_unit"] > 0) else 0.0
+    perm["gamma_used"] = gamma
     cenv.Q = a.size_mult * depth
     temp = temporary_impact(cenv)
     print(f"  calibration done ({time.time() - t0:,.0f}s)")
@@ -295,7 +298,7 @@ def main():
     size_rows = []
     for m in a.sizes:
         cenv.Q = m * depth
-        cenv.perm_bps = perm["gamma_bps_per_unit"] * cenv.Q
+        cenv.perm_bps = gamma * cenv.Q
         sub = {k: strats[k] for k in ("TWAP", f"AC u={u_mid:g}", "dump")}
         df = run_all(cenv, sub, cal_eps)
         tw = df[df.strategy == "TWAP"]
@@ -314,7 +317,7 @@ def main():
 
     # ---------------- 4. benchmarks on the evaluation days ----------------
     Q = a.size_mult * depth
-    perm_bps = perm["gamma_bps_per_unit"] * Q
+    perm_bps = gamma * Q
     eenv = ExecutionEnv(a.market, evald, Q=Q, stats=cenv.stats, perm_impact_bps=perm_bps, **kw)
     eval_eps = episode_set(eenv, a.horizon)
     df = run_all(eenv, strats, eval_eps)
@@ -344,7 +347,7 @@ def main():
     print(f"volatility        {sigma:.3f} bps/sqrt(s)  = {sigma * np.sqrt(a.horizon):.2f} bps over {a.horizon} s")
     print(f"permanent impact  {perm['gamma_bps_per_unit']:.4g} bps per {unit} of net market volume "
           f"(t = {perm['gamma_t']:.1f}, R2 = {perm['r2']:.3f}, {perm['n_windows']} x 5-min windows)"
-          f"  -> perm_impact_bps = {perm_bps:.3f} for Q")
+          f"  -> perm_impact_bps = {perm_bps:.3f} for Q" + ("" if gamma else " (not significant / negative -> set to 0)"))
     print(f"temporary impact  one market order of f x Q costs {temp['eps_bps']:.3f} + {temp['eta_bps']:.3f} f bps "
           f"(R2 {temp['fit_r2']:.3f}); by f: " + ", ".join(f"{float(k):.3g}: {v:.2f}" for k, v in temp["cost_by_fraction"].items()))
     print("AC urgency -> risk penalty phi per step: " + ", ".join(f"u={k}: {v:.4g}" for k, v in phis.items()))

@@ -8,6 +8,9 @@ For every second of the session (the grid of hawkes_signal.py) it stores
     feature columns                     everything in data\processed\signal\<market>\<date>.csv.gz
                                         (mid, spread, queue imbalance, OFI, trade-flow imbalance,
                                          past returns, lambda_buy/sell, hawkes_imb, hawkes_net_h, ...)
+Binance: the book beyond the 10 recorded levels, rebuilt from diff-depth by binance_deep_book.py, is
+appended as 13 extra levels (depth buckets out to 30 bps from the best price). Seconds where the rebuilt
+book is not reliable (warm-up after a gap in the stream) are marked not fresh.
 Days without a usable book (Binance exclude_book_days) are skipped.
 
 Run from the project folder, after hawkes_signal.py:
@@ -62,6 +65,17 @@ def binance_levels(cfg, day):
     return t, get("bid", "price"), get("bid", "qty"), get("ask", "price"), get("ask", "qty")
 
 
+def binance_deep(cfg, day, grid):
+    """Extra levels beyond level 10 on the grid (from binance_deep_book.py), or None if not built."""
+    sym = cfg.get("binance", {}).get("symbol", "BTCUSDT")
+    f = Path(cfg["paths"]["binance_local"]) / "processed" / day / f"{sym}_deep_book.npz"
+    if not f.exists():
+        return None
+    z = np.load(f)
+    s = np.clip(np.floor(grid).astype(int), 0, len(z["ok"]) - 1)
+    return z["bid_px"][s], z["bid_sz"][s], z["ask_px"][s], z["ask_sz"][s], z["ok"][s] == 1
+
+
 def build_day(cfg, market, day, out_dir):
     sig = ROOT / "data" / "processed" / "signal" / market / f"{day}.csv.gz"
     if not sig.exists():
@@ -79,9 +93,25 @@ def build_day(cfg, market, day, out_dir):
     fresh = ok & ((grid - t[ii]) <= STALE_SEC) if market == "binance" else ok
     clean = lambda a: np.where(ok[:, None], np.nan_to_num(a[ii], nan=0.0), 0.0).astype(np.float32)
     feats = {c: f[c].to_numpy(np.float32) for c in f.columns if c not in ("date",)}
-    np.savez_compressed(out_dir / f"{day}.npz", bid_px=np.where(ok[:, None], bp[ii], np.nan).astype(np.float64),
-                        bid_sz=clean(bs), ask_px=np.where(ok[:, None], ap[ii], np.nan).astype(np.float64),
-                        ask_sz=clean(asz), fresh=fresh.astype(np.int8), **feats)
+    bid_px, ask_px = np.where(ok[:, None], bp[ii], np.nan), np.where(ok[:, None], ap[ii], np.nan)
+    bid_sz, ask_sz = clean(bs), clean(asz)
+    note = ""
+    if market == "binance":
+        deep = binance_deep(cfg, day, grid)
+        if deep is None:
+            note = " (no deep book - run binance_deep_book.py; orders beyond 10 levels get the flat penalty)"
+            k = 13
+            deep = (np.repeat(bid_px[:, -1:], k, 1), np.zeros((len(grid), k)), np.repeat(ask_px[:, -1:], k, 1),
+                    np.zeros((len(grid), k)), np.ones(len(grid), bool))
+        dbp, dbs, dap, das, dok = deep
+        bid_px, ask_px = np.hstack([bid_px, dbp]), np.hstack([ask_px, dap])
+        bid_sz = np.hstack([bid_sz, np.where(ok[:, None], dbs, 0).astype(np.float32)])
+        ask_sz = np.hstack([ask_sz, np.where(ok[:, None], das, 0).astype(np.float32)])
+        fresh = fresh & dok
+        note = note or f" (deep book ok {100 * dok.mean():.1f}% of seconds)"
+    np.savez_compressed(out_dir / f"{day}.npz", bid_px=bid_px.astype(np.float64), bid_sz=bid_sz,
+                        ask_px=ask_px.astype(np.float64), ask_sz=ask_sz, fresh=fresh.astype(np.int8), **feats)
+    print(f"  {day} done{note}")
     return True
 
 
@@ -98,7 +128,6 @@ def main():
     for d in days:
         if build_day(cfg, a.market, d, out):
             n += 1
-            print(f"  {d} done")
     print(f"{n} day files in {out}")
 
 

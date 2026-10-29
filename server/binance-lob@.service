@@ -1,0 +1,16 @@
+[Unit]
+Description=Binance spot order-book collector %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/binance_lob
+ExecStart=__PY__ -u /home/ubuntu/binance_lob/binance_collector_multi.py --symbol %i
+Restart=always
+RestartSec=10
+# protects the existing BTC collector on a small server: a runaway process is restarted, not the whole box
+MemoryMax=250M
+
+[Install]
+WantedBy=multi-user.target

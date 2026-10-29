@@ -1,0 +1,2 @@
+# server scripts run on Linux: keep Unix line endings even on Windows checkouts
+server/* text eol=lf

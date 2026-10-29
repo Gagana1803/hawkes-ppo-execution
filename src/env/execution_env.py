@@ -91,7 +91,7 @@ class ExecutionEnv(gym.Env):
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
                  perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
-                 reward_mode="is", feature_horizon=10):
+                 reward_mode="is", feature_horizon=10, extra_features=None, shuffle_features=None):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -104,11 +104,26 @@ class ExecutionEnv(gym.Env):
         # data= lets several environments share one copy of the day files (vectorised training)
         self.data = {d: data[d] for d in self.days} if data is not None else \
             {d: dict(np.load(folder / f"{d}.npz")) for d in self.days}
+        self.extra_features = list(extra_features or [])
+        self.shuffle_features = list(shuffle_features or [])
+        if self.shuffle_features:                      # ablation: same values, wrong times (fixed per day)
+            new = {}
+            for d, arrs in self.data.items():
+                arrs = dict(arrs)
+                rng = np.random.default_rng(int(d.replace("-", "")))
+                perm = rng.permutation(len(arrs["t_sec"]))
+                for c in self.shuffle_features:
+                    arrs[c] = arrs[c][perm]
+                new[d] = arrs
+            self.data = new
         if reward_mode not in ("is", "mtm", "vs_twap"):
             raise ValueError("reward_mode must be 'is', 'mtm' or 'vs_twap'")
         self.reward_mode = reward_mode
         base, hawkes = feature_names(feature_horizon)
-        self.feat_names = base + (hawkes if use_hawkes else [])
+        self.feat_names = base + (hawkes if use_hawkes else []) + [c for c in self.extra_features if c not in base]
+        missing = [c for c in self.feat_names if c not in next(iter(self.data.values()))]
+        if missing:
+            raise ValueError(f"features not in the environment files: {missing} (rerun build_env_data.py)")
         self.stats = stats or self.feature_stats()
         hit = "bid" if side == "sell" else "ask"
         depth = np.concatenate([d[f"{hit}_sz"][:, :10].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
@@ -124,7 +139,7 @@ class ExecutionEnv(gym.Env):
     # ---------------- setup helpers ----------------
     def feature_stats(self):
         st = {}
-        for c in ALL_FEATURES:
+        for c in list(dict.fromkeys(ALL_FEATURES + self.extra_features)):
             if not any(c in d for d in self.data.values()):
                 continue
             x = np.concatenate([d[c][np.isfinite(d[c])] for d in self.data.values() if c in d])
@@ -171,7 +186,10 @@ class ExecutionEnv(gym.Env):
         f = [1 - self.k / self.n_steps, self.inventory / self.Q]
         for c in self.feat_names:
             m, s, lo, hi = self.stats[c]
-            f.append((np.clip(self.d[c][i], lo, hi) - m) / s)
+            x = self.d[c][i]
+            # a missing value (e.g. a rolling window not yet filled at the start of a day) reads as the training
+            # mean, i.e. 0 after scaling; fixed evaluation episodes may start there for agents with extra features
+            f.append((np.clip(x, lo, hi) - m) / s if np.isfinite(x) else 0.0)
         return np.asarray(f, dtype=np.float32)
 
     def _new_book_state(self):

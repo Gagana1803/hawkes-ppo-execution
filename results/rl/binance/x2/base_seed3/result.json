@@ -1,0 +1,1 @@
+{"agent":"PPO","seed":3,"best_timesteps":700000,"val_shortfall_mean":0.5898433848,"val_shortfall_std":6.575247897,"twap_shortfall_mean":0.5529847935,"diff_vs_twap":0.0368585912,"diff_t":0.9663727816,"first_half_share":0.5840131458,"minutes":5.9935746312,"git_commit":"5a4f454f4ea07b9c509976bd31008ed37377e9cc"}

@@ -1,0 +1,1 @@
+{"agent":"Hawkes-PPO","seed":3,"best_timesteps":300000,"val_shortfall_mean":0.5879801462,"val_shortfall_std":7.9983948426,"twap_shortfall_mean":0.5529847935,"diff_vs_twap":0.0349953526,"diff_t":0.8440829139,"first_half_share":0.3922701629,"minutes":6.1953499317,"git_commit":"5a4f454f4ea07b9c509976bd31008ed37377e9cc"}

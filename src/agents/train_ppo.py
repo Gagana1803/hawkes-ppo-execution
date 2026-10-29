@@ -62,7 +62,25 @@ except ImportError:
     sys.exit("stable-baselines3 is needed:  pip install stable-baselines3")
 
 ROOT = ev.ROOT
-AGENTS = {"base": "PPO", "hawkes": "Hawkes-PPO"}
+AGENTS = {"base": "PPO", "hawkes": "Hawkes-PPO", "plus": "PPO+", "hawkes2": "Hawkes-PPO v2",
+          "shuffled": "Hawkes-PPO v2 shuffled"}
+# non-Hawkes extra inputs for the PPO+ control (same number as the selected v2 Hawkes features)
+PLUS_POOL = ["ofi_60", "tfi_60", "rv_60", "n_60", "rv_10", "n_10"]
+
+
+def agent_features(agent, market):
+    """(use_hawkes, extra_features, shuffle_features) for each agent type."""
+    if agent in ("base", "hawkes"):
+        return agent == "hawkes", [], []
+    p = ROOT / "results" / "signal" / f"{market}_gate_v2_selected.json"
+    if not p.exists():
+        sys.exit(f"{p} missing - run hawkes_gate_v2.py first (agents plus / hawkes2 / shuffled need its selection)")
+    sel = json.load(open(p))["selected"][:len(PLUS_POOL)]
+    if not sel:
+        sys.exit("the v2 gate selected no feature (gate failed) - Hawkes-PPO v2 / PPO+ are not trained")
+    if agent == "plus":
+        return False, PLUS_POOL[:len(sel)], []
+    return False, sel, (sel if agent == "shuffled" else [])
 EVAL_BATCH = 64
 
 
@@ -189,7 +207,8 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
         print(f"  {name}: already done (use --force to retrain)")
         return pd.read_json(run_dir / "result.json", typ="series").to_dict()
     run_dir.mkdir(parents=True, exist_ok=True)
-    kw = dict(kw_common, use_hawkes=agent == "hawkes")
+    uh, extra, shuf = agent_features(agent, a.market)
+    kw = dict(kw_common, use_hawkes=uh, extra_features=extra, shuffle_features=shuf)
     commit, dirty = git_info()
     config = {"agent": AGENTS[agent], "seed": seed, "market": a.market, "tag": a.tag, "size_mult": a.size_mult,
               "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward, "action": "TWAP-relative, m in [0, 4]",
@@ -294,7 +313,9 @@ def main():
     kw_common = dict(horizon=c["horizon_sec"], decision=a.decision, Q=Q, perm_impact_bps=gamma * Q, phi=0.0,
                      feature_horizon=a.feature_horizon)
     # feature scaling from the training days (all candidate features), shared by every environment
-    kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True, **kw_common).stats
+    extras_all = sorted(set(sum((agent_features(x, a.market)[1] for x in a.agents), [])))
+    kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True,
+                                      extra_features=extras_all, **kw_common).stats
     print(f"{a.market}: train {len(c['calibration_days'])} days, evaluate on {len(episodes)} episodes "
           f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; decision every {a.decision} s "
           f"({n_ep_steps} steps, {a.feature_horizon}-s features); reward {a.reward}; {a.timesteps:,} steps per run; "

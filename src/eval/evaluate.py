@@ -1,0 +1,343 @@
+r"""
+evaluate.py  -  tracker tasks 7.1 (comparison of all strategies) and 7.2 (statistical significance).
+
+Runs every strategy on exactly the same episodes and the same environment settings:
+    benchmarks   TWAP, Almgren-Chriss (u = 1, 2, 4), immediate dump
+    agents       the FINAL model of every training run in results\rl\<market>\<tag>\ (PPO, Hawkes-PPO,
+                 all seeds). Settings (decision interval, features, Q, impact, feature scaling) are read
+                 from each run's config.json, so the evaluation matches the training exactly.
+Reported (implementation shortfall, bps of the arrival mid; lower is better):
+    per strategy mean, std, median, CVaR 95% (mean of the worst 5% of episodes), difference to TWAP on the
+    same episodes with paired t-test, Wilcoxon signed-rank test, 95% bootstrap intervals (episodes
+    resampled; and days resampled, which allows for episodes of one day being alike).
+    Agents: the per-episode result averaged over seeds, plus the spread across seeds.
+    Hawkes-PPO minus PPO on the same episodes (the research question), with the same tests.
+    Where the gain comes from: drift (market moves while inventory is still held) versus execution (fill
+    prices against the mid at the time), and each agent against a fixed-schedule replica of itself (its
+    average inventory path traded blindly): an agent that beats its replica is reacting to the market.
+    Reliability checks: per-day differences, number of seeds better than TWAP, and whether the
+    validation result improved or deteriorated over training (eval_history.csv).
+
+--split validation   the evaluation episodes of benchmarks.py (validation days; BTC pseudo-validation).
+                     Use this while developing. Test days stay untouched.
+--split test         the held-out test days (Phase 7 proper; needs the test days prepared first).
+
+Run from the project folder:
+    python src\eval\evaluate.py --market binance --tag x2_d10_vs_twap
+    python src\eval\evaluate.py --market binance --tag x2_d2_vs_twap
+    python src\eval\evaluate.py --market iex --tag x2_d10_vs_twap
+Outputs: results\tables\eval_<market>_<tag>_<split>_{summary,episodes,by_day}.csv,
+         results\figures\eval_<market>_<tag>_<split>.png
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+HERE = Path(__file__).resolve().parent
+for sub in ("data", "env", "benchmarks"):
+    sys.path.insert(0, str(HERE.parent / sub))
+import events as ev  # noqa: E402
+from execution_env import ExecutionEnv  # noqa: E402
+import benchmarks as B  # noqa: E402
+
+ROOT = ev.ROOT
+BATCH = 64
+N_BOOT = 2000
+
+
+# ------------------------------------------------------------------ running policies ----
+def run_batched(envs, episodes, act):
+    """act(obs_batch, envs) -> fractions of remaining inventory. Returns per-episode rows + inventory paths."""
+    rows, paths = [], []
+    for b0 in range(0, len(episodes), len(envs)):
+        batch = episodes[b0:b0 + len(envs)]
+        es = envs[:len(batch)]
+        obs = np.stack([e.reset(options={"day": d, "start": int(s)})[0] for e, (d, s) in zip(es, batch)])
+        n = es[0].n_steps
+        inv = np.ones((len(es), n + 1))
+        infos = [None] * len(es)
+        for k in range(n):
+            fr = act(obs, es)
+            nxt = []
+            for j, e in enumerate(es):
+                o, _, done, _, info = e.step(np.array([fr[j]], np.float32))
+                inv[j, k + 1] = e.inventory / e.Q
+                nxt.append(o)
+                if done:
+                    infos[j] = info
+            obs = np.stack(nxt)
+        for j, (e, info, (d, s)) in enumerate(zip(es, infos, batch)):
+            mid = 0.5 * (e.d["bid_px"][:, 0] + e.d["ask_px"][:, 0])
+            drift = sum(q / e.Q * (e.arrival_mid - mid[e.i0 + k * e.decision]) / e.arrival_mid * 1e4 for k, q, _ in e.fills)
+            rows.append({"day": d, "start": int(s), "shortfall_bps": info["shortfall_bps"], "drift_bps": drift,
+                         "execution_bps": info["shortfall_bps"] - drift})
+            paths.append(inv[j])
+    return pd.DataFrame(rows), np.array(paths)
+
+
+def schedule_policy(path):
+    def act(obs, envs):
+        k = envs[0].k
+        x0, x1 = path[k], path[k + 1]
+        return np.full(len(envs), (x0 - x1) / x0 if x0 > 1e-12 else 1.0)
+    return act
+
+
+def model_policy(model):
+    def act(obs, envs):
+        a = np.clip(model.predict(obs, deterministic=True)[0].reshape(-1), -1, 1)
+        m = np.where(a < 0, 1 + a, 1 + 3 * a)                       # TwapRelative mapping of train_ppo.py
+        left = np.array([e.n_steps - e.k for e in envs], float)
+        return np.minimum(1.0, m / left)
+    return act
+
+
+# ------------------------------------------------------------------ statistics ----
+def boot_ci(d, days=None, n=N_BOOT, seed=0):
+    rng = np.random.default_rng(seed)
+    d = np.asarray(d, float)
+    if days is None:
+        idx = rng.integers(0, len(d), (n, len(d)))
+        m = d[idx].mean(axis=1)
+    else:
+        u = np.unique(days)
+        groups = [d[days == x] for x in u]
+        m = np.array([np.concatenate([groups[i] for i in rng.integers(0, len(u), len(u))]).mean() for _ in range(n)])
+    return np.percentile(m, [2.5, 97.5])
+
+
+def compare(a, b, days):
+    """a - b per episode: mean, paired t, Wilcoxon p, bootstrap intervals."""
+    d = np.asarray(a) - np.asarray(b)
+    t = d.mean() / (d.std(ddof=1) / np.sqrt(len(d))) if d.std() > 0 else np.nan
+    try:
+        w = stats.wilcoxon(d).pvalue if np.any(d != 0) else 1.0
+    except ValueError:
+        w = np.nan
+    ci = boot_ci(d)
+    cid = boot_ci(d, days) if len(np.unique(days)) > 2 else (np.nan, np.nan)
+    return {"diff": d.mean(), "t": t, "p_t": 2 * stats.t.sf(abs(t), len(d) - 1) if np.isfinite(t) else np.nan,
+            "p_wilcoxon": w, "ci_lo": ci[0], "ci_hi": ci[1], "ci_day_lo": cid[0], "ci_day_hi": cid[1]}
+
+
+def cvar(x, q=0.95):
+    x = np.sort(np.asarray(x))
+    k = max(1, int(np.ceil(len(x) * (1 - q))))
+    return x[-k:].mean()
+
+
+# ------------------------------------------------------------------ main ----
+def main():
+    ap = argparse.ArgumentParser(description="Evaluate all strategies on the same episodes (tasks 7.1, 7.2)")
+    ap.add_argument("--market", required=True, choices=["iex", "binance"])
+    ap.add_argument("--tag", default="x2_d10_vs_twap")
+    ap.add_argument("--split", default="validation", choices=["validation", "test"])
+    a = ap.parse_args()
+    cfg = ev.load_config()
+    try:
+        from stable_baselines3 import PPO
+    except ImportError:
+        sys.exit("pip install stable-baselines3")
+
+    run_root = ROOT / "results" / "rl" / a.market / a.tag
+    runs = sorted(p.parent for p in run_root.glob("*/final_model.zip"))
+    if not runs:
+        sys.exit(f"no trained runs in {run_root}")
+    cfgs = {r: json.load(open(r / "config.json")) for r in runs}
+    e0 = cfgs[runs[0]]["env"]
+    stats_ = {}
+    for r_ in runs:                                    # every run's training-day scaling (same days, same values)
+        stats_.update({k: tuple(v) for k, v in cfgs[r_]["feature_stats"].items()})
+    with open(ROOT / "results" / "benchmarks" / f"{a.market}_calibration.json") as f:
+        cal = json.load(f)
+
+    if a.split == "validation":
+        days = cal["evaluation_days"]
+        label = cal["evaluation_label"]
+        episodes = list(pd.read_csv(ROOT / "results" / "benchmarks" / f"{a.market}_eval_episodes.csv")
+                        .itertuples(index=False, name=None))
+    else:
+        days = [d for d in ev.days(cfg, a.market, ("test",), need_book=True)
+                if (ROOT / "data" / "processed" / "env" / a.market / f"{d}.npz").exists()]
+        if not days:
+            sys.exit("no test-day environment files yet - the test days have to be prepared first (Phase 7)")
+        label = "test days"
+        episodes = None
+    folder = ROOT / "data" / "processed" / "env" / a.market
+    data = {d: dict(np.load(folder / f"{d}.npz")) for d in days}
+
+    def envs_for(env_cfg, use_hawkes):
+        kw = dict(horizon=env_cfg["horizon"], decision=env_cfg["decision"], Q=env_cfg["Q"],
+                  perm_impact_bps=env_cfg["perm_impact_bps"], phi=0.0,
+                  feature_horizon=env_cfg.get("feature_horizon", 10), stats=stats_,
+                  extra_features=env_cfg.get("extra_features") or [], shuffle_features=env_cfg.get("shuffle_features") or [])
+        return [ExecutionEnv(a.market, days, data=data, use_hawkes=use_hawkes, **kw) for _ in range(BATCH)]
+
+    base_envs = envs_for(dict(e0, extra_features=[], shuffle_features=[]), True)
+    if episodes is None:
+        episodes = B.episode_set(base_envs[0], e0["horizon"])
+        pd.DataFrame(episodes, columns=["day", "start"]).to_csv(
+            ROOT / "results" / "benchmarks" / f"{a.market}_test_episodes.csv", index=False)
+    print(f"{a.market} {a.tag}: {len(episodes)} episodes on {len(days)} days ({label}); "
+          f"decision {e0['decision']} s; {len(runs)} trained runs")
+
+    results, paths = [], {}
+    n_steps = e0["horizon"] // e0["decision"]
+    for name, path in B.strategies(n_steps, [1, 2, 4]).items():
+        r, p = run_batched(base_envs, episodes, schedule_policy(path))
+        r["strategy"], r["seed"] = name, -1
+        results.append(r)
+        paths[name] = p.mean(axis=0)
+    print("  benchmarks done")
+    hist_rows = []
+    for run in runs:
+        c = cfgs[run]
+        envs = envs_for(c["env"], c["env"]["use_hawkes"])
+        model = PPO.load(run / "final_model", device="cpu")
+        r, p = run_batched(envs, episodes, model_policy(model))
+        r["strategy"], r["seed"] = c["agent"], c["seed"]
+        results.append(r)
+        paths.setdefault(c["agent"], []).append(p.mean(axis=0))
+        h = run / "eval_history.csv"
+        if h.exists():
+            hh = pd.read_csv(h)
+            hist_rows.append({"agent": c["agent"], "seed": c["seed"], "first_eval": hh.val_minus_twap.iloc[0],
+                              "last_eval": hh.val_minus_twap.iloc[-1], "best_eval": hh.val_minus_twap.min()})
+        print(f"  {run.name} done")
+    AGENT_ORDER = ["PPO", "PPO+", "Hawkes-PPO", "Hawkes-PPO v2", "Hawkes-PPO v2 shuffled"]
+    agents = [k for k in AGENT_ORDER if k in paths] + sorted(k for k in paths if isinstance(paths[k], list)
+                                                            and k not in AGENT_ORDER)
+    for k in agents:
+        if isinstance(paths.get(k), list):
+            paths[k] = np.mean(paths[k], axis=0)
+    # fixed-schedule replica of each agent: its AVERAGE inventory path, traded blindly on every episode.
+    # agent better than its replica -> the gain comes from reacting to the market (timing skill);
+    # replica as good as the agent  -> the gain comes from the schedule shape alone (e.g. a drift bet).
+    for k in agents:
+        if k in paths:
+            r, _ = run_batched(base_envs, episodes, schedule_policy(paths[k]))
+            r["strategy"], r["seed"] = f"{k} replica", -1
+            results.append(r)
+    print("  fixed-schedule replicas done")
+    ep = pd.concat(results, ignore_index=True)
+
+    # ---------------- per-episode table: agents averaged over seeds ----------------
+    key = ["day", "start"]
+    wide = ep.groupby(["strategy", "day", "start"])["shortfall_bps"].mean().unstack(0)
+    wide = wide.loc[[tuple(e) for e in episodes]]
+    dayv = wide.index.get_level_values(0).to_numpy()
+    tw = wide["TWAP"].to_numpy()
+    order = ["TWAP", "AC u=1", "AC u=2", "AC u=4", "dump"] + [x for k in agents for x in (k, f"{k} replica") if x in wide]
+    comp = {c: ep.groupby(["strategy", "day", "start"])[c].mean().unstack(0).loc[[tuple(e) for e in episodes]]
+            for c in ("drift_bps", "execution_bps")}
+    rows = []
+    for s in order:
+        x = wide[s].to_numpy()
+        row = {"strategy": s, "episodes": len(x), "mean": x.mean(), "std": x.std(ddof=1), "median": np.median(x),
+               "CVaR95": cvar(x)}
+        if s != "TWAP":
+            row.update({f"vs_TWAP_{k}": v for k, v in compare(x, tw, dayv).items()})
+            row["drift_vs_TWAP"] = comp["drift_bps"][s].mean() - comp["drift_bps"]["TWAP"].mean()
+            row["execution_vs_TWAP"] = comp["execution_bps"][s].mean() - comp["execution_bps"]["TWAP"].mean()
+        if s in agents:
+            per_seed = ep[ep.strategy == s].groupby("seed")["shortfall_bps"].mean() - tw.mean()
+            row.update({"seeds": len(per_seed), "seed_diff_mean": per_seed.mean(), "seed_diff_sd": per_seed.std(ddof=1),
+                        "seeds_better_than_TWAP": int((per_seed < 0).sum())})
+        rows.append(row)
+    summ = pd.DataFrame(rows)
+
+    PAIRS = [("Hawkes-PPO v2", "PPO"), ("Hawkes-PPO v2", "PPO+"), ("Hawkes-PPO v2", "Hawkes-PPO v2 shuffled"),
+             ("PPO+", "PPO"), ("Hawkes-PPO", "PPO")]
+    pairs = {}
+    for x, y in PAIRS:
+        if x in wide and y in wide:
+            c = compare(wide[x].to_numpy(), wide[y].to_numpy(), dayv)
+            sx = ep[ep.strategy == x].groupby("seed")["shortfall_bps"].mean()
+            sy = ep[ep.strategy == y].groupby("seed")["shortfall_bps"].mean()
+            c["welch_t_over_seeds"], c["welch_p_over_seeds"] = stats.ttest_ind(sx, sy, equal_var=False) \
+                if len(sx) > 1 and len(sy) > 1 else (np.nan, np.nan)
+            pairs[f"{x} minus {y}"] = c
+    by_day = (wide.sub(wide["TWAP"], axis=0).groupby(level=0).mean()
+              [[s for s in order if s != "TWAP"]].round(4))
+    by_day.insert(0, "episodes", wide.groupby(level=0).size())
+
+    # ---------------- output ----------------
+    out, figs = ROOT / "results" / "tables", ROOT / "results" / "figures"
+    out.mkdir(parents=True, exist_ok=True)
+    figs.mkdir(parents=True, exist_ok=True)
+    stem = f"eval_{a.market}_{a.tag}_{a.split}"
+    summ.to_csv(out / f"{stem}_summary.csv", index=False)
+    ep.to_csv(out / f"{stem}_episodes.csv", index=False, float_format="%.6g")
+    by_day.to_csv(out / f"{stem}_by_day.csv")
+    pd.set_option("display.width", 250)
+    pd.set_option("display.max_columns", 40)
+    print(f"\n================ {a.market} {a.tag}: {label}, {len(episodes)} episodes "
+          f"(shortfall in bps, lower = better; agents averaged over seeds) ================")
+    cols = ["strategy", "mean", "std", "CVaR95", "vs_TWAP_diff", "vs_TWAP_t", "vs_TWAP_p_wilcoxon",
+            "vs_TWAP_ci_lo", "vs_TWAP_ci_hi", "vs_TWAP_ci_day_lo", "vs_TWAP_ci_day_hi"]
+    print(summ[cols].round(4).to_string(index=False))
+    print("\nwhere the difference to TWAP comes from (bps): drift = market moves while still holding inventory, "
+          "execution = fills vs the mid at the time")
+    print(summ[summ.strategy != "TWAP"][["strategy", "vs_TWAP_diff", "drift_vs_TWAP", "execution_vs_TWAP"]]
+          .round(4).to_string(index=False))
+    for k in agents:
+        if k in wide and f"{k} replica" in wide:
+            c = compare(wide[k].to_numpy(), wide[f"{k} replica"].to_numpy(), dayv)
+            print(f"{k} minus its fixed-schedule replica: {c['diff']:+.4f} bps (t {c['t']:.2f}, "
+                  f"95% CI [{c['ci_lo']:+.4f}, {c['ci_hi']:+.4f}]) -> "
+                  f"{'gain comes from reacting to the market' if c['ci_hi'] < 0 else 'no evidence of timing beyond the schedule shape'}")
+    ag = summ[summ.strategy.isin(agents)]
+    if len(ag):
+        print("\nseed by seed (difference to TWAP):")
+        print(ag[["strategy", "seeds", "seed_diff_mean", "seed_diff_sd", "seeds_better_than_TWAP"]].round(4).to_string(index=False))
+    if pairs:
+        print("\nagent comparisons on the same episodes (negative = first agent cheaper):")
+        for name, hv in pairs.items():
+            print(f"  {name}: {hv['diff']:+.4f} bps, paired t {hv['t']:.2f} (p {hv['p_t']:.3f}), Wilcoxon p "
+                  f"{hv['p_wilcoxon']:.3f}, 95% CI [{hv['ci_lo']:+.4f}, {hv['ci_hi']:+.4f}], days resampled "
+                  f"[{hv['ci_day_lo']:+.4f}, {hv['ci_day_hi']:+.4f}]; over seeds Welch p {hv['welch_p_over_seeds']:.3f}")
+        pd.DataFrame(pairs).T.to_csv(out / f"{stem}_agent_comparisons.csv")
+    print("\nby day (difference to TWAP, bps):")
+    print(by_day.to_string())
+    if hist_rows:
+        h = pd.DataFrame(hist_rows)
+        print("\nlearning check (validation difference to TWAP during training; 'last' should not be worse than 'first'):")
+        print(h.groupby("agent")[["first_eval", "best_eval", "last_eval"]].mean().round(4).to_string())
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(1, 2, figsize=(12, 4.4))
+        s2 = summ[summ.strategy != "TWAP"]
+        if a.market == "binance":
+            s2 = s2[s2.strategy != "dump"]
+        s2 = s2[~s2.strategy.str.endswith("replica")] if len(s2) > 7 else s2
+        y = np.arange(len(s2))
+        ax[0].errorbar(s2["vs_TWAP_diff"], y, xerr=[s2["vs_TWAP_diff"] - s2["vs_TWAP_ci_lo"],
+                                                    s2["vs_TWAP_ci_hi"] - s2["vs_TWAP_diff"]], fmt="o", capsize=4)
+        ax[0].axvline(0, color="k", lw=1)
+        ax[0].set_yticks(y)
+        ax[0].set_yticklabels(s2.strategy)
+        ax[0].set_xlabel("shortfall minus TWAP (bps, 95% CI); left = cheaper")
+        ax[0].set_title("Cost relative to TWAP")
+        tt = np.arange(n_steps + 1) * e0["decision"] / 60
+        for s in order:
+            if s in paths and s != "dump":
+                ax[1].plot(tt, paths[s], lw=2 if s in agents else 1, label=s)
+        ax[1].set_xlabel("minutes"); ax[1].set_ylabel("inventory left (share of Q), average")
+        ax[1].set_title("Average trading schedule"); ax[1].legend(fontsize=8)
+        fig.suptitle(f"{'BTCUSDT' if a.market == 'binance' else 'AAPL (IEX)'} - {a.tag} - {label}")
+        fig.tight_layout(); fig.savefig(figs / f"{stem}.png", dpi=150)
+    except ImportError:
+        pass
+    print(f"\nFiles: {out / (stem + '_summary.csv')} and {figs / (stem + '.png')}")
+
+
+if __name__ == "__main__":
+    main()

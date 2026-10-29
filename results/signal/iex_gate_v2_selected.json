@@ -1,0 +1,13 @@
+{
+  "selected": [
+    "hk_cross_sell",
+    "hk_eta_buy",
+    "hk_pend_buy"
+  ],
+  "rule": "DM t > 2.0 and R2 gain > 0 on a return target; |corr| <= 0.9; at most 6",
+  "passed": {
+    "hk_cross_sell": 3.2,
+    "hk_eta_buy": 2.709,
+    "hk_pend_buy": 2.143
+  }
+}

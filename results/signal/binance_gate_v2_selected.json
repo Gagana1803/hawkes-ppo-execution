@@ -1,0 +1,19 @@
+{
+  "selected": [
+    "hawkes_imb",
+    "hk_cross_sell",
+    "hk_fast_buy",
+    "hk_fast_sell",
+    "hk_cross_buy",
+    "hk_net1_resid"
+  ],
+  "rule": "DM t > 2.0 and R2 gain > 0 on a return target; |corr| <= 0.9; at most 6",
+  "passed": {
+    "hawkes_imb": 5.947,
+    "hk_cross_sell": 4.534,
+    "hk_fast_buy": 4.064,
+    "hk_fast_sell": 3.274,
+    "hk_cross_buy": 2.151,
+    "hk_net1_resid": 2.052
+  }
+}

@@ -272,6 +272,8 @@ def main():
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--config", default=None)
     ap.add_argument("--fit-share", type=float, default=0.7, help="Binance: share of training days used for fitting")
+    ap.add_argument("--with-test", action="store_true",
+                    help="also write signal files for the TEST days (features only; test days are never scored here)")
     a = ap.parse_args()
     cfg = ev.load_config(a.config)
     t0 = time.time()
@@ -284,6 +286,7 @@ def main():
         if not jp.exists():
             sys.exit(f"{jp} missing - run hawkes_mle.py --market iex first.")
         model = HawkesModel.from_json(jp, m)
+        (ROOT / "results" / "hawkes" / f"{m}_signal_model.json").write_text(jp.read_text())
         print(f"AAPL: Hawkes from {jp.name}; regressions fitted on {len(fit_days)} training days, "
               f"scored on {len(test_days)} validation days")
     else:
@@ -308,6 +311,8 @@ def main():
         mu_prof = np.median(np.stack(r["mu"]), axis=1)
         model = HawkesModel(H.SUMEXP_BETAS, r["alpha"], mu_prof, ds.block, ds.lo)
         print(f"  Hawkes refit done: spectral radius {r['spectral_radius']:.3f} ({time.time() - t0:,.0f}s)")
+        with open(ROOT / "results" / "hawkes" / f"{m}_signal_model.json", "w") as fo:      # used by later steps
+            json.dump(H.to_json(r, ds, None), fo, indent=2)
 
     sig_dir = ROOT / "data" / "processed" / "signal" / m
     sig_dir.mkdir(parents=True, exist_ok=True)
@@ -321,6 +326,12 @@ def main():
             parts["fit" if d in fit_days else "test"].append(f)
         print(f"  {d}: {len(f):,} seconds{'' if with_book else ' (signal only, no usable book)'}"
               f"   [{time.time() - t0:,.0f}s]")
+    if a.with_test:
+        for d in ev.days(cfg, m, ("test",)):
+            f = day_features(cfg, m, d, model, d not in excl)
+            f.insert(0, "date", d)
+            f.to_csv(sig_dir / f"{d}.csv.gz", index=False, compression="gzip", float_format="%.10g")
+            print(f"  {d}: {len(f):,} seconds (TEST day: signal written, not scored)   [{time.time() - t0:,.0f}s]")
     if not parts["fit"] or not parts["test"]:
         sys.exit("Not enough days with a usable book on both sides of the split to score the signal.")
     fit, test = pd.concat(parts["fit"]), pd.concat(parts["test"])

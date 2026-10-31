@@ -23,6 +23,7 @@ Event study: average signed price path dir * (mid[t+tau]/mid[t] - 1), tau = -30.
 Run from the project folder (after hawkes_features_v2.py):
     python src\signal\reversal_analysis.py --market binance
     python src\signal\reversal_analysis.py --market iex
+    python src\signal\reversal_analysis.py --market binance --sets train test --tag _test   (Phase 7: test days)
 Outputs: results\signal\<market>_reversal_regressions.csv, _reversal_by_size.csv, _event_study.csv,
          results\figures\reversal_<market>.png
 """
@@ -131,6 +132,7 @@ def main():
     ap.add_argument("--sets", nargs="*", default=["train", "validation"])
     ap.add_argument("--quantile", type=float, default=90.0)
     ap.add_argument("--hac-lags", type=int, default=5)
+    ap.add_argument("--tag", default="", help="suffix for the output files, e.g. _test")
     a = ap.parse_args()
     cfg = ev.load_config(a.config)
     data = load(cfg, a.market, a.sets)
@@ -189,7 +191,7 @@ def main():
     reg = pd.DataFrame(rows)
     out = ROOT / "results" / "signal"
     out.mkdir(parents=True, exist_ok=True)
-    reg.to_csv(out / f"{a.market}_reversal_regressions.csv", index=False)
+    reg.to_csv(out / f"{a.market}_reversal_regressions{a.tag}.csv", index=False)
 
     # ---------------- non-parametric: within move-size quintiles ----------------
     E["size_q"] = pd.qcut(E["move"], 5, labels=False, duplicates="drop")
@@ -204,7 +206,7 @@ def main():
     bys = pd.DataFrame(bs)
     w = bys["events"] / bys["events"].sum()
     pooled = float((bys["high minus low"] * w).sum())
-    bys.to_csv(out / f"{a.market}_reversal_by_size.csv", index=False)
+    bys.to_csv(out / f"{a.market}_reversal_by_size{a.tag}.csv", index=False)
 
     # ---------------- event study ----------------
     terc = pd.qcut(E["eta_moving"], 3, labels=["low (outside pressure)", "middle", "high (cascade)"])
@@ -216,7 +218,7 @@ def main():
         es.append(pd.DataFrame({"tau_s": TAUS, "group": lab, "mean_signed_return_bps": np.nanmean(Pm, axis=0),
                                 "se": np.nanstd(Pm, axis=0) / np.sqrt(np.maximum(n_, 1)), "n": n_}))
     es = pd.concat(es, ignore_index=True)
-    es.to_csv(out / f"{a.market}_event_study.csv", index=False)
+    es.to_csv(out / f"{a.market}_event_study{a.tag}.csv", index=False)
 
     pd.set_option("display.width", 220)
     pd.set_option("display.max_columns", 20)
@@ -258,7 +260,7 @@ def main():
         ax[1].set_title("Within move-size quintiles")
         fig.suptitle(f"{'BTCUSDT (Binance)' if a.market == 'binance' else 'AAPL (IEX)'}: cascades versus outside pressure")
         fig.tight_layout()
-        fig.savefig(ROOT / "results" / "figures" / f"reversal_{a.market}.png", dpi=150)
+        fig.savefig(ROOT / "results" / "figures" / f"reversal_{a.market}{a.tag}.png", dpi=150)
     except ImportError:
         pass
     print(f"\nFiles in {out} and results\\figures\\reversal_{a.market}.png")

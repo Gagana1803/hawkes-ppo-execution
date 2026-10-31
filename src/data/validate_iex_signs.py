@@ -213,6 +213,9 @@ def main():
     ap_.add_argument("--config", default=str(ROOT / "config.toml"))
     ap_.add_argument("--days", nargs="*", help="YYYYMMDD folders to use (default: all train + validation days)")
     ap_.add_argument("--include-test", action="store_true", help="also use test days (not recommended)")
+    ap_.add_argument("--detail-only", action="store_true",
+                     help="only write the per-day <SYM>_sign_check.csv files (e.g. for test days); "
+                          "leave the task 1.1 summary tables and figures unchanged")
     a = ap_.parse_args()
 
     cfg = load_config(a.config)
@@ -237,6 +240,9 @@ def main():
               f"| liquidity-taken label on {row['liquidity_taken_labelled_pct']:.1f}% "
               f"| extractor accuracy {row['acc_extractor']:.1f}%")
 
+    if a.detail_only:
+        print(f"\n{len(rows)} day(s): sign files written; summary tables left unchanged (--detail-only)")
+        return
     eda, figs = ROOT / "results" / "eda", ROOT / "results" / "figures"
     eda.mkdir(parents=True, exist_ok=True)
     figs.mkdir(parents=True, exist_ok=True)

@@ -167,7 +167,10 @@ def main():
                         .itertuples(index=False, name=None))
     else:
         days = [d for d in ev.days(cfg, a.market, ("test",), need_book=True)]
-        episodes = None
+        tp = ROOT / "results" / "benchmarks" / f"{a.market}_test_episodes.csv"
+        if not tp.exists():
+            sys.exit("run evaluate.py --split test first: it fixes the test episodes that every strategy uses")
+        episodes = list(pd.read_csv(tp).itertuples(index=False, name=None))
     evald = load_days(a.market, days)
     if not evald:
         sys.exit(f"no environment files for the {a.split} days")

@@ -97,6 +97,26 @@ filled = sum(q for q, _, _ in out)
 check("passive: better levels are taken first (1 per second reaches our queue of 10, then us)", abs(filled - 0) < 1e-9,
       f"(filled {filled}: 10 s x 1 = 10 = only the queue ahead)")
 
+# 4b. cancellations: our level shrinks from 10 to 4 in second 1 with no trades. proportional: 6 of 10 cancelled,
+#     The level GROWS to 30 (new orders join behind us), then shrinks to 15 with no trades:
+#     proportional: 15 of 30 cancelled, half of the 10 ahead of us -> 5 ahead; min rule: min(10, 15) = 10 ahead.
+def grow_shrink(a):
+    a["ask_sz"][1, 0] = 30.0
+    a["ask_sz"][2:, 0] = 15.0
+
+
+make_day(tmp, "2026-01-07", buy_flow=0.0, edit=grow_shrink)
+for fm, expect_ahead in (("proportional", 5.0), ("min", 10.0)):
+    def flow_in_s3(a):
+        grow_shrink(a)
+        a["mkt_buy_vol"][3] = 7.0                                     # 7 arrive in second 3: 5 or 10 ahead first
+    make_day(tmp, "2026-01-08", edit=flow_in_s3)
+    env = ExecutionEnv("x", ["2026-01-08"], Q=10.0, decision=10, limit_orders=True, data_dir=tmp, fill_model=fm)
+    env.reset(options={"start": 0})
+    filled = sum(q for q, _, _ in env._passive(5.0, 0))
+    check(f"cancellations ({fm}): queue ahead {expect_ahead:g} -> filled {max(0, 7 - expect_ahead):g}",
+          abs(filled - max(0.0, 7 - expect_ahead)) < 1e-9, f"(filled {filled})")
+
 # 5. fees: maker fee on passive fills, taker fee on market fills
 make_day(tmp, "2026-01-05", buy_flow=5.0)
 env = ExecutionEnv("x", ["2026-01-05"], Q=10.0, decision=10, limit_orders=True, maker_fee_bps=1.0, data_dir=tmp)

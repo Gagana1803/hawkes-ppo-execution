@@ -209,7 +209,7 @@ def main():
                   feature_horizon=env_cfg.get("feature_horizon", 10), stats=stats_,
                   extra_features=env_cfg.get("extra_features") or [], shuffle_features=env_cfg.get("shuffle_features") or [])
         for k_ in ("limit_orders", "maker_fee_bps", "taker_fee_bps", "reaction", "reaction_model", "reaction_sizes",
-                   "reaction_gamma"):
+                   "reaction_gamma", "fill_model"):
             if env_cfg.get(k_) is not None:
                 kw[k_] = env_cfg[k_]
         return [ExecutionEnv(a.market, days, data=data, use_hawkes=use_hawkes, **kw) for _ in range(BATCH)]

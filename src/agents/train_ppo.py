@@ -303,6 +303,8 @@ def main():
     ap.add_argument("--log-std-init", type=float, default=-1.0)
     ap.add_argument("--net", type=int, nargs="*", default=[64, 64])
     ap.add_argument("--limit-orders", action="store_true", help="2-D action: pace + share posted passively")
+    ap.add_argument("--fill-model", default="proportional", choices=["proportional", "min"],
+                    help="how cancellations at our price move us in the queue (see execution_env.py)")
     ap.add_argument("--maker-fee", type=float, default=0.0, help="bps on passive fills")
     ap.add_argument("--taker-fee", type=float, default=0.0, help="bps on market fills (agent and shadow TWAP)")
     ap.add_argument("--reaction", default="none", choices=["none", "count", "size"],
@@ -331,7 +333,7 @@ def main():
     kw_common = dict(horizon=c["horizon_sec"], decision=a.decision, Q=Q, perm_impact_bps=gamma * Q, phi=0.0,
                      feature_horizon=a.feature_horizon)
     if a.limit_orders:
-        kw_common.update(limit_orders=True)
+        kw_common.update(limit_orders=True, fill_model=a.fill_model)
     if a.maker_fee or a.taker_fee:
         kw_common.update(maker_fee_bps=a.maker_fee, taker_fee_bps=a.taker_fee)
     if a.reaction != "none":

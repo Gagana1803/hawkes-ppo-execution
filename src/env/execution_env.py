@@ -52,8 +52,11 @@ Extensions (31 Oct, all off by default, so earlier results are reproduced exactl
          own side (a seller at the best ask), joins the back of the queue (queue ahead = the displayed size at
          that price), and is filled during the interval by recorded market orders of the other side
          (mkt_buy_vol for a seller): each second, the incoming volume first takes any better-priced levels,
-         then the queue ahead of us, then us; the queue ahead can only shrink (to the size still displayed at
-         our price); if the other side's best price reaches ours, the rest fills completely (trade-through).
+         then the queue ahead of us, then us; if the other side's best price reaches ours, the rest fills
+         completely (trade-through). Cancellations: fill_model="proportional" (default) spreads the size that
+         disappears from our price level beyond what trades explain evenly over the queue, so only the share
+         ahead of us moves us forward (new orders join behind us); fill_model="min" only caps the queue ahead
+         at the size still displayed (the first version of 31 Oct; kept as a robustness check).
          Whatever is not filled is cancelled at the next decision. The market part is a market order as
          before; at the last decision everything left is sold with a market order.
  maker_fee_bps, taker_fee_bps   exchange fees on passive / market fills (also for the shadow TWAP).
@@ -151,7 +154,7 @@ class ExecutionEnv(gym.Env):
                  perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
                  reward_mode="is", feature_horizon=10, extra_features=None, shuffle_features=None,
                  limit_orders=False, maker_fee_bps=0.0, taker_fee_bps=0.0, reaction=None, reaction_model=None,
-                 reaction_sizes=None, reaction_gamma=None):
+                 reaction_sizes=None, reaction_gamma=None, fill_model="proportional"):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -190,6 +193,9 @@ class ExecutionEnv(gym.Env):
         self.Q = float(Q) if Q else float(size_mult * np.median(depth[depth > 0]))
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 + len(self.feat_names),), dtype=np.float32)
         self.limit_orders = bool(limit_orders)
+        if fill_model not in ("proportional", "min"):
+            raise ValueError("fill_model must be 'proportional' or 'min'")
+        self.fill_model = fill_model
         self.maker_fee, self.taker_fee = float(maker_fee_bps) / 1e4, float(taker_fee_bps) / 1e4
         self.action_space = spaces.Box(0.0, 1.0, shape=(2 if self.limit_orders else 1,), dtype=np.float32)
         self._hit = 1 if side == "sell" else 0                        # Hawkes dimension of our orders (sell = 1)
@@ -326,6 +332,7 @@ class ExecutionEnv(gym.Env):
         f0 = 1 + sgn * st["shift"] / 1e4
         p = float(own_px[i, 0]) * f0
         qa = float(own_sz[i, 0])
+        prev_at = qa                                                  # displayed size at our price (others only)
         left, out = qty, []
         fee = (1 - self.maker_fee) if sell else (1 + self.maker_fee)
         for s in range(i + 1, i + self.decision + 1):
@@ -341,8 +348,11 @@ class ExecutionEnv(gym.Env):
             better = (px < p - tol) if sell else (px > p + tol)
             better &= np.isfinite(px)
             at = np.abs(px - p) <= tol
-            qa = min(qa, float(sz[at].sum()))
+            at_p = float(sz[at].sum())
+            if self.fill_model == "min":
+                qa = min(qa, at_p)
             v = float(flow[s]) + opp_ind - float(sz[better].sum())
+            traded_others = 0.0
             if v > 0:
                 eat = min(v, qa)
                 qa -= eat
@@ -352,6 +362,13 @@ class ExecutionEnv(gym.Env):
                     out.append((q, p * fee, s))
                     st["fees"] += q * p * self.maker_fee
                     left -= q
+                traded_others = eat + max(0.0, v - q)                 # ahead of us, and behind us after our fill
+            if self.fill_model == "proportional":
+                expect = max(prev_at - traded_others, 0.0)            # what trades alone would leave at our price
+                if at_p < expect - 1e-12 and expect > 0:              # the rest disappeared through cancellations,
+                    qa -= (expect - at_p) * min(qa, expect) / expect  # spread evenly over the queue
+                qa = max(min(qa, at_p), 0.0)
+                prev_at = at_p
             if left <= 1e-12:
                 break
         return out

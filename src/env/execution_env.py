@@ -46,6 +46,29 @@ Parent order size Q = size_mult x median displayed depth on the side being hit (
          test environments pass Q= and stats= from the training environment, so nothing is re-estimated
          on held-out days.
 
+Extensions (31 Oct, all off by default, so earlier results are reproduced exactly):
+ limit_orders=True   the action becomes 2-D: [fraction of remaining inventory to trade this interval,
+         share of it posted as a passive limit order]. The passive part is posted at the best price on our
+         own side (a seller at the best ask), joins the back of the queue (queue ahead = the displayed size at
+         that price), and is filled during the interval by recorded market orders of the other side
+         (mkt_buy_vol for a seller): each second, the incoming volume first takes any better-priced levels,
+         then the queue ahead of us, then us; the queue ahead can only shrink (to the size still displayed at
+         our price); if the other side's best price reaches ours, the rest fills completely (trade-through).
+         Whatever is not filled is cancelled at the next decision. The market part is a market order as
+         before; at the last decision everything left is sold with a market order.
+ maker_fee_bps, taker_fee_bps   exchange fees on passive / market fills (also for the shadow TWAP).
+ reaction="count" | "size"   the market reacts to our market orders through the fitted Hawkes kernel
+         (reaction_model: betas and alpha[i][j][k], buy = 0, sell = 1). Each child market order adds one
+         event ("count", as in the fitted unmarked model) or size / mean event size events ("size", an
+         upper bound) to the excitation of our side. The expected follow-on market orders of both sides,
+         with their own cascades (exact linear dynamics of the sum-of-exponentials kernel, integrated second
+         by second), are traded by other participants at the mean event size: same-side volume depletes the
+         liquidity we hit (with resilience), opposite-side volume adds to the flow that fills our passive
+         orders, and net induced volume moves all prices against us by reaction_gamma bps per unit
+         (default perm_impact_bps / Q, the calibrated permanent impact per unit of net market volume).
+         The shadow TWAP has its own reaction state. The observed features are those of the recorded
+         market (the agent does not see the reaction in its Hawkes features).
+
 Usage:
     from execution_env import ExecutionEnv, make_days
     env = ExecutionEnv("binance", make_days("binance", "train"), use_hawkes=True)
@@ -78,6 +101,41 @@ def feature_names(horizon=10):
 ALL_FEATURES = sorted(set(sum((sum(feature_names(h), []) for h in (1, 10)), [])))
 
 
+def load_reaction_model(market=None, path=None):
+    """Betas and alpha[i][j][k] of the Hawkes model used for the signal (results/hawkes/<market>_signal_model.json)."""
+    p = Path(path) if path else ROOT / "results" / "hawkes" / f"{market}_signal_model.json"
+    j = json.load(open(p))
+    return {"betas": [float(b) for b in j["betas_per_second"]], "alpha": j["alpha[i][j][k]"], "source": str(p.name)}
+
+
+def reaction_matrices(betas, alpha):
+    """One-second propagator of the induced flow and the jump of one event per source side.
+    State: z[j,k] = sum over induced/agent events of side j of beta_k exp(-beta_k (t - t_m)); induced intensity
+    of side i = sum_{j,k} alpha[i,j,k] z[j,k]; plus the cumulative induced counts N_i (exact linear ODE)."""
+    from scipy.linalg import expm
+    b = np.asarray(betas, float)
+    A = np.asarray(alpha, float)                                     # (2, 2, K): target i, source j, scale k
+    K = len(b)
+    n = 2 * K
+    G = np.zeros((n + 2, n + 2))
+    for j in (0, 1):
+        for k in range(K):
+            r = j * K + k
+            G[r, r] -= b[k]                                          # decay of z[j,k]
+            for jj in (0, 1):                                        # induced events of side j feed z[j,k]
+                for kk in range(K):
+                    G[r, jj * K + kk] += b[k] * A[j, jj, kk]
+    for i in (0, 1):
+        for jj in (0, 1):
+            for kk in range(K):
+                G[n + i, jj * K + kk] += A[i, jj, kk]                # dN_i/dt = induced intensity of side i
+    P = expm(G)
+    jump = np.zeros((2, n))
+    for j in (0, 1):
+        jump[j, j * K:(j + 1) * K] = b                               # one event of side j: z[j,k] += beta_k
+    return P, jump
+
+
 def make_days(market, split, cfg=None):
     cfg = cfg or ev.load_config()
     sets = {"train": ("train",), "validation": ("validation",), "test": ("test",)}[split]
@@ -91,7 +149,9 @@ class ExecutionEnv(gym.Env):
     def __init__(self, market, days, use_hawkes=False, side="sell", horizon=600, decision=10,
                  size_mult=2.0, resilience_half_life=30.0, exhaust_penalty_bps=50.0, phi=0.0,
                  perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
-                 reward_mode="is", feature_horizon=10, extra_features=None, shuffle_features=None):
+                 reward_mode="is", feature_horizon=10, extra_features=None, shuffle_features=None,
+                 limit_orders=False, maker_fee_bps=0.0, taker_fee_bps=0.0, reaction=None, reaction_model=None,
+                 reaction_sizes=None, reaction_gamma=None):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -129,7 +189,29 @@ class ExecutionEnv(gym.Env):
         depth = np.concatenate([d[f"{hit}_sz"][:, :10].sum(axis=1)[d["fresh"] == 1] for d in self.data.values()])
         self.Q = float(Q) if Q else float(size_mult * np.median(depth[depth > 0]))
         self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 + len(self.feat_names),), dtype=np.float32)
-        self.action_space = spaces.Box(0.0, 1.0, shape=(1,), dtype=np.float32)
+        self.limit_orders = bool(limit_orders)
+        self.maker_fee, self.taker_fee = float(maker_fee_bps) / 1e4, float(taker_fee_bps) / 1e4
+        self.action_space = spaces.Box(0.0, 1.0, shape=(2 if self.limit_orders else 1,), dtype=np.float32)
+        self._hit = 1 if side == "sell" else 0                        # Hawkes dimension of our orders (sell = 1)
+        need = (["mkt_buy_vol", "mkt_sell_vol", "mkt_buy_n", "mkt_sell_n"] if (self.limit_orders or reaction) else [])
+        miss = [c for c in need if c not in next(iter(self.data.values()))]
+        if miss:
+            raise ValueError(f"{miss} not in the environment files: rerun build_env_data.py (31 Oct version)")
+        self.reaction = reaction if reaction else None
+        if self.reaction:
+            if self.reaction not in ("count", "size"):
+                raise ValueError("reaction must be None, 'count' or 'size'")
+            if reaction_model is None:
+                raise ValueError("reaction needs reaction_model (load_reaction_model(market))")
+            rm = reaction_model if isinstance(reaction_model, dict) else load_reaction_model(path=reaction_model)
+            self._react_P, self._react_jump = reaction_matrices(rm["betas"], rm["alpha"])
+            self._react_K = len(rm["betas"])
+            if reaction_sizes is None:
+                v = {sd: sum(float(d[f"mkt_{sd}_vol"].sum()) for d in self.data.values()) for sd in ("buy", "sell")}
+                n = {sd: sum(float(d[f"mkt_{sd}_n"].sum()) for d in self.data.values()) for sd in ("buy", "sell")}
+                reaction_sizes = (v["buy"] / max(n["buy"], 1), v["sell"] / max(n["sell"], 1))
+            self.reaction_sizes = np.asarray(reaction_sizes, float)
+            self.reaction_gamma = float(reaction_gamma) if reaction_gamma is not None else self.perm_bps / self.Q
         self._rng = np.random.default_rng(seed)
         self._starts = {d: self._valid_starts(self.data[d]) for d in self.days}
         self.days = [d for d in self.days if len(self._starts[d])]
@@ -193,18 +275,99 @@ class ExecutionEnv(gym.Env):
         return np.asarray(f, dtype=np.float32)
 
     def _new_book_state(self):
-        return {"used": np.zeros(self.d["bid_px"].shape[1]),     # liquidity taken, per level of the hit side
-                "last_t": float(self.d["t_sec"][self.i0]), "traded": 0.0, "exhausted": 0.0}
+        st = {"used": np.zeros(self.d["bid_px"].shape[1]),       # liquidity taken, per level of the hit side
+              "last_t": float(self.d["t_sec"][self.i0]), "traded": 0.0, "exhausted": 0.0,
+              "shift": 0.0, "induced_same": 0.0, "induced_opp": 0.0, "passive": 0.0, "fees": 0.0}
+        if self.reaction:
+            st["y"] = np.zeros(2 * self._react_K + 2)               # excitation states + cumulative counts
+            st["yt"] = self.i0
+        return st
+
+    # ---------------- market reaction (Hawkes) ----------------
+    def _react_to(self, j, st):
+        """Advance the induced (expected) order flow of book state st to grid index j, second by second.
+        Returns the induced opposite-side volume of the last second advanced (0 if none)."""
+        if not self.reaction:
+            return 0.0
+        K = self._react_K
+        opp_vol = 0.0
+        while st["yt"] < j:
+            st["yt"] += 1
+            y0 = st["y"][2 * K:].copy()
+            st["y"] = self._react_P @ st["y"]
+            dn = np.maximum(st["y"][2 * K:] - y0, 0.0)                # induced orders per side in this second
+            same = dn[self._hit] * self.reaction_sizes[self._hit]
+            opp_vol = dn[1 - self._hit] * self.reaction_sizes[1 - self._hit]
+            t = float(self.d["t_sec"][st["yt"]])
+            st["used"] *= 0.5 ** ((t - st["last_t"]) / self.half_life)  # others' orders deplete what we hit
+            st["last_t"] = t
+            st["used"][0] += same
+            st["shift"] += self.reaction_gamma * (same - opp_vol)    # net induced flow moves prices against us
+            st["induced_same"] += same
+            st["induced_opp"] += opp_vol
+        return opp_vol
+
+    def _react_order(self, qty, st):
+        if not self.reaction or qty <= 0:
+            return
+        n = 1.0 if self.reaction == "count" else qty / self.reaction_sizes[self._hit]
+        st["y"][:2 * self._react_K] += n * self._react_jump[self._hit]
+
+    # ---------------- passive limit orders ----------------
+    def _passive(self, qty, i):
+        """Post qty at our best price at grid index i; fills during (i, i + decision]. Returns [(q, net price, s)]."""
+        sell = self.side == "sell"
+        own_px, own_sz = (self.d["ask_px"], self.d["ask_sz"]) if sell else (self.d["bid_px"], self.d["bid_sz"])
+        opp_best = self.d["bid_px"][:, 0] if sell else self.d["ask_px"][:, 0]
+        flow = self.d["mkt_buy_vol"] if sell else self.d["mkt_sell_vol"]
+        sgn = -1.0 if sell else 1.0                                   # direction a shift against us moves prices
+        st = self._st
+        self._react_to(i, st)
+        f0 = 1 + sgn * st["shift"] / 1e4
+        p = float(own_px[i, 0]) * f0
+        qa = float(own_sz[i, 0])
+        left, out = qty, []
+        fee = (1 - self.maker_fee) if sell else (1 + self.maker_fee)
+        for s in range(i + 1, i + self.decision + 1):
+            opp_ind = self._react_to(s, st)
+            f = 1 + sgn * st["shift"] / 1e4
+            if (opp_best[s] * f >= p * (1 - 1e-12)) if sell else (opp_best[s] * f <= p * (1 + 1e-12)):
+                out.append((left, p * fee, s))                        # the other side reached our price
+                st["fees"] += left * p * self.maker_fee
+                left = 0.0
+                break
+            px, sz = own_px[s] * f, own_sz[s].astype(float)
+            tol = 1e-9 * p
+            better = (px < p - tol) if sell else (px > p + tol)
+            better &= np.isfinite(px)
+            at = np.abs(px - p) <= tol
+            qa = min(qa, float(sz[at].sum()))
+            v = float(flow[s]) + opp_ind - float(sz[better].sum())
+            if v > 0:
+                eat = min(v, qa)
+                qa -= eat
+                v -= eat
+                q = min(v, left)
+                if q > 1e-12:
+                    out.append((q, p * fee, s))
+                    st["fees"] += q * p * self.maker_fee
+                    left -= q
+            if left <= 1e-12:
+                break
+        return out
 
     def _execute(self, qty, i, st=None):
         """Walk the book at grid index i with book state st (default: ours). Returns (filled qty, cash)."""
         st = self._st if st is None else st
+        self._react_to(i, st)
         t = float(self.d["t_sec"][i])
         st["used"] *= 0.5 ** ((t - st["last_t"]) / self.half_life)  # resilience of taken liquidity
         st["last_t"] = t
         px = self.d["bid_px"][i] if self.side == "sell" else self.d["ask_px"][i]
+        shift = st["shift"] / 1e4                                    # market reaction to our earlier orders
         if self.perm_bps:                                            # permanent impact of our own trading
-            shift = self.perm_bps * (st["traded"] + 0.5 * qty) / self.Q / 1e4
+            shift += self.perm_bps * (st["traded"] + 0.5 * qty) / self.Q / 1e4
+        if shift:
             px = px * (1 - shift if self.side == "sell" else 1 + shift)
         sz = (self.d["bid_sz"][i] if self.side == "sell" else self.d["ask_sz"][i]).astype(float)
         avail = sz.copy()
@@ -229,12 +392,21 @@ class ExecutionEnv(gym.Env):
             st["used"][-1] += left
             st["exhausted"] += left
         st["traded"] += qty
+        if self.taker_fee:
+            fee = cash * self.taker_fee
+            st["fees"] += fee
+            cash = cash - fee if self.side == "sell" else cash + fee
+        self._react_order(qty, st)
         return qty, cash
 
     def step(self, action):
-        a = float(np.clip(np.asarray(action).reshape(-1)[0], 0.0, 1.0))
+        act = np.asarray(action, dtype=float).reshape(-1)
+        a = float(np.clip(act[0], 0.0, 1.0))
+        share = float(np.clip(act[1], 0.0, 1.0)) if (self.limit_orders and len(act) > 1) else 0.0
         last = self.k == self.n_steps - 1
         qty = self.inventory if last else a * self.inventory
+        q_pass = 0.0 if last else share * qty
+        q_mkt = qty - q_pass
         i = self.i0 + self.k * self.decision
         reward = 0.0
         sign = 1 if self.side == "sell" else -1
@@ -243,13 +415,21 @@ class ExecutionEnv(gym.Env):
         mid_j = 0.5 * (self.d["bid_px"][i + self.decision, 0] + self.d["ask_px"][i + self.decision, 0]) \
             if mtm and not last else mid_i
         scale = 1e4 / self.arrival_mid / self.Q
-        if qty > 1e-12:
-            q, cash = self._execute(qty, i)
+        ref = mid_i if mtm else self.arrival_mid
+        if q_mkt > 1e-12:
+            q, cash = self._execute(q_mkt, i)
             avg = cash / q
-            ref = mid_i if mtm else self.arrival_mid
-            reward = sign * (avg - ref) * q * scale
+            reward += sign * (avg - ref) * q * scale
             self.inventory -= q
             self.fills.append((self.k, q, avg))
+        if q_pass > 1e-12:
+            for q, px, _ in self._passive(min(q_pass, self.inventory), i):
+                reward += sign * (px - ref) * q * scale
+                self.inventory -= q
+                self._st["passive"] += q
+                self.fills.append((self.k, q, px))
+        elif self.reaction and not last:
+            self._react_to(i + self.decision, self._st)
         if mtm and not last:                                     # inventory marked to the next decision's mid
             reward += sign * (mid_j - mid_i) * self.inventory * scale
         if self.reward_mode == "vs_twap":                        # minus the same for a shadow TWAP order
@@ -266,8 +446,12 @@ class ExecutionEnv(gym.Env):
         done = self.k >= self.n_steps
         info = {}
         if done:
+            fee_bps = self._st["fees"] / self.arrival_mid * 1e4 / self.Q
             info = {"shortfall_bps": -self.episode_return_bps(), "day": self.day, "start": self.i0,
-                    "beyond_depth_share": self._st["exhausted"] / self.Q}
+                    "beyond_depth_share": self._st["exhausted"] / self.Q,
+                    "passive_share": self._st["passive"] / self.Q, "fees_bps": fee_bps,
+                    "induced_same_share": self._st["induced_same"] / self.Q,
+                    "reaction_shift_bps": self._st["shift"]}
         return (self._obs() if not done else np.zeros(self.observation_space.shape, np.float32)), reward, done, False, info
 
     def episode_return_bps(self):

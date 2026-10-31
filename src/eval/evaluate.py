@@ -52,20 +52,25 @@ N_BOOT = 2000
 
 # ------------------------------------------------------------------ running policies ----
 def run_batched(envs, episodes, act):
-    """act(obs_batch, envs) -> fractions of remaining inventory. Returns per-episode rows + inventory paths."""
-    rows, paths = [], []
+    """act(obs_batch, envs) -> fractions of remaining inventory, shape (n,), or (n, 2) = [fraction, passive share]
+    with limit orders. Returns per-episode rows + inventory paths (+ posted passive shares in run_batched.shares)."""
+    rows, paths, shares = [], [], []
     for b0 in range(0, len(episodes), len(envs)):
         batch = episodes[b0:b0 + len(envs)]
         es = envs[:len(batch)]
         obs = np.stack([e.reset(options={"day": d, "start": int(s)})[0] for e, (d, s) in zip(es, batch)])
         n = es[0].n_steps
         inv = np.ones((len(es), n + 1))
+        shr = np.zeros((len(es), n))
         infos = [None] * len(es)
         for k in range(n):
-            fr = act(obs, es)
+            fr = np.asarray(act(obs, es), dtype=float)
             nxt = []
             for j, e in enumerate(es):
-                o, _, done, _, info = e.step(np.array([fr[j]], np.float32))
+                aj = fr[j] if fr.ndim == 2 else np.array([fr[j]])
+                if len(aj) > 1:
+                    shr[j, k] = aj[1]
+                o, _, done, _, info = e.step(np.asarray(aj, np.float32))
                 inv[j, k + 1] = e.inventory / e.Q
                 nxt.append(o)
                 if done:
@@ -75,25 +80,52 @@ def run_batched(envs, episodes, act):
             mid = 0.5 * (e.d["bid_px"][:, 0] + e.d["ask_px"][:, 0])
             drift = sum(q / e.Q * (e.arrival_mid - mid[e.i0 + k * e.decision]) / e.arrival_mid * 1e4 for k, q, _ in e.fills)
             rows.append({"day": d, "start": int(s), "shortfall_bps": info["shortfall_bps"], "drift_bps": drift,
-                         "execution_bps": info["shortfall_bps"] - drift})
+                         "execution_bps": info["shortfall_bps"] - drift, "passive_share": info.get("passive_share", 0.0),
+                         "fees_bps": info.get("fees_bps", 0.0), "reaction_shift_bps": info.get("reaction_shift_bps", 0.0)})
             paths.append(inv[j])
+            shares.append(shr[j])
+    run_batched.shares = np.array(shares)
     return pd.DataFrame(rows), np.array(paths)
 
 
-def schedule_policy(path):
+def schedule_policy(path, share=None):
+    """Trade a fixed inventory path blindly; with share (per step, limit orders) post that share passively.
+    With passive posting the path is a target: each step sells what is needed to get back onto it."""
     def act(obs, envs):
         k = envs[0].k
-        x0, x1 = path[k], path[k + 1]
-        return np.full(len(envs), (x0 - x1) / x0 if x0 > 1e-12 else 1.0)
+        if share is None:
+            x0, x1 = path[k], path[k + 1]
+            return np.full(len(envs), (x0 - x1) / x0 if x0 > 1e-12 else 1.0)
+        out = np.zeros((len(envs), 2))
+        for j, e in enumerate(envs):
+            x0 = e.inventory / e.Q
+            out[j] = [min(1.0, max(0.0, x0 - path[k + 1]) / x0) if x0 > 1e-12 else 1.0, share[k]]
+        return out
     return act
+
+
+def _map_actions(raw, envs):
+    """TwapRelative mapping of train_ppo.py: a -> fraction of remaining inventory (+ passive share max(0, b))."""
+    raw = np.clip(np.asarray(raw, dtype=float).reshape(len(envs), -1), -1, 1)
+    a = raw[:, 0]
+    m = np.where(a < 0, 1 + a, 1 + 3 * a)
+    left = np.array([e.n_steps - e.k for e in envs], float)
+    frac = np.minimum(1.0, m / left)
+    if raw.shape[1] > 1:
+        return np.c_[frac, np.maximum(0.0, raw[:, 1])]
+    return frac
 
 
 def model_policy(model):
     def act(obs, envs):
-        a = np.clip(model.predict(obs, deterministic=True)[0].reshape(-1), -1, 1)
-        m = np.where(a < 0, 1 + a, 1 + 3 * a)                       # TwapRelative mapping of train_ppo.py
-        left = np.array([e.n_steps - e.k for e in envs], float)
-        return np.minimum(1.0, m / left)
+        return _map_actions(model.predict(obs, deterministic=True)[0], envs)
+    return act
+
+
+def ensemble_policy(models):
+    """Seed ensemble: the average of the raw actions of all seeds of one agent (one deterministic policy)."""
+    def act(obs, envs):
+        return _map_actions(np.mean([m.predict(obs, deterministic=True)[0] for m in models], axis=0), envs)
     return act
 
 
@@ -176,6 +208,10 @@ def main():
                   perm_impact_bps=env_cfg["perm_impact_bps"], phi=0.0,
                   feature_horizon=env_cfg.get("feature_horizon", 10), stats=stats_,
                   extra_features=env_cfg.get("extra_features") or [], shuffle_features=env_cfg.get("shuffle_features") or [])
+        for k_ in ("limit_orders", "maker_fee_bps", "taker_fee_bps", "reaction", "reaction_model", "reaction_sizes",
+                   "reaction_gamma"):
+            if env_cfg.get(k_) is not None:
+                kw[k_] = env_cfg[k_]
         return [ExecutionEnv(a.market, days, data=data, use_hawkes=use_hawkes, **kw) for _ in range(BATCH)]
 
     base_envs = envs_for(dict(e0, extra_features=[], shuffle_features=[]), True)
@@ -188,12 +224,20 @@ def main():
 
     results, paths = [], {}
     n_steps = e0["horizon"] // e0["decision"]
-    for name, path in B.strategies(n_steps, [1, 2, 4]).items():
+    limit = bool(e0.get("limit_orders"))
+    strat = B.strategies(n_steps, [1, 2, 4])
+    for name, path in strat.items():
         r, p = run_batched(base_envs, episodes, schedule_policy(path))
         r["strategy"], r["seed"] = name, -1
         results.append(r)
         paths[name] = p.mean(axis=0)
+    if limit:                                          # passive TWAP: each TWAP slice posted at our best price
+        r, p = run_batched(base_envs, episodes, schedule_policy(strat["TWAP"], np.ones(n_steps)))
+        r["strategy"], r["seed"] = "TWAP passive", -1
+        results.append(r)
+        paths["TWAP passive"] = p.mean(axis=0)
     print("  benchmarks done")
+    share_paths, models_by_agent, env_by_agent = {}, {}, {}
     hist_rows = []
     for run in runs:
         c = cfgs[run]
@@ -203,6 +247,9 @@ def main():
         r["strategy"], r["seed"] = c["agent"], c["seed"]
         results.append(r)
         paths.setdefault(c["agent"], []).append(p.mean(axis=0))
+        share_paths.setdefault(c["agent"], []).append(run_batched.shares.mean(axis=0))
+        models_by_agent.setdefault(c["agent"], []).append(model)
+        env_by_agent[c["agent"]] = envs
         h = run / "eval_history.csv"
         if h.exists():
             hh = pd.read_csv(h)
@@ -215,12 +262,22 @@ def main():
     for k in agents:
         if isinstance(paths.get(k), list):
             paths[k] = np.mean(paths[k], axis=0)
+    # seed ensembles: one deterministic policy per agent (average action of its seeds): removes most of the
+    # seed-to-seed noise, so agent comparisons on the same episodes measure the inputs rather than the seeds
+    for k in list(agents):
+        if len(models_by_agent.get(k, [])) > 1:
+            r, p = run_batched(env_by_agent[k], episodes, ensemble_policy(models_by_agent[k]))
+            r["strategy"], r["seed"] = f"{k} ensemble", -1
+            results.append(r)
+            paths[f"{k} ensemble"] = p.mean(axis=0)
+    print("  seed ensembles done")
     # fixed-schedule replica of each agent: its AVERAGE inventory path, traded blindly on every episode.
     # agent better than its replica -> the gain comes from reacting to the market (timing skill);
     # replica as good as the agent  -> the gain comes from the schedule shape alone (e.g. a drift bet).
     for k in agents:
         if k in paths:
-            r, _ = run_batched(base_envs, episodes, schedule_policy(paths[k]))
+            sh = np.mean(share_paths[k], axis=0) if (limit and k in share_paths) else None
+            r, _ = run_batched(base_envs, episodes, schedule_policy(paths[k], sh))
             r["strategy"], r["seed"] = f"{k} replica", -1
             results.append(r)
     print("  fixed-schedule replicas done")
@@ -232,14 +289,18 @@ def main():
     wide = wide.loc[[tuple(e) for e in episodes]]
     dayv = wide.index.get_level_values(0).to_numpy()
     tw = wide["TWAP"].to_numpy()
-    order = ["TWAP", "AC u=1", "AC u=2", "AC u=4", "dump"] + [x for k in agents for x in (k, f"{k} replica") if x in wide]
+    order = ["TWAP", "AC u=1", "AC u=2", "AC u=4", "dump"] + (["TWAP passive"] if limit else []) + \
+        [x for k in agents for x in (k, f"{k} ensemble", f"{k} replica") if x in wide]
     comp = {c: ep.groupby(["strategy", "day", "start"])[c].mean().unstack(0).loc[[tuple(e) for e in episodes]]
             for c in ("drift_bps", "execution_bps")}
+    extra_means = ep.groupby("strategy")[["passive_share", "fees_bps", "reaction_shift_bps"]].mean()
     rows = []
     for s in order:
         x = wide[s].to_numpy()
         row = {"strategy": s, "episodes": len(x), "mean": x.mean(), "std": x.std(ddof=1), "median": np.median(x),
                "CVaR95": cvar(x)}
+        if s in extra_means.index:
+            row.update(extra_means.loc[s].to_dict())
         if s != "TWAP":
             row.update({f"vs_TWAP_{k}": v for k, v in compare(x, tw, dayv).items()})
             row["drift_vs_TWAP"] = comp["drift_bps"][s].mean() - comp["drift_bps"]["TWAP"].mean()
@@ -253,6 +314,7 @@ def main():
 
     PAIRS = [("Hawkes-PPO v2", "PPO"), ("Hawkes-PPO v2", "PPO+"), ("Hawkes-PPO v2", "Hawkes-PPO v2 shuffled"),
              ("PPO+", "PPO"), ("Hawkes-PPO", "PPO")]
+    PAIRS += [(f"{x} ensemble", f"{y} ensemble") for x, y in PAIRS]
     pairs = {}
     for x, y in PAIRS:
         if x in wide and y in wide:
@@ -285,6 +347,9 @@ def main():
           "execution = fills vs the mid at the time")
     print(summ[summ.strategy != "TWAP"][["strategy", "vs_TWAP_diff", "drift_vs_TWAP", "execution_vs_TWAP"]]
           .round(4).to_string(index=False))
+    if limit or summ["fees_bps"].abs().max() > 0 or summ["reaction_shift_bps"].abs().max() > 0:
+        print("\nshare of the order filled passively, fees (bps) and price shift from the market's reaction (bps):")
+        print(summ[["strategy", "passive_share", "fees_bps", "reaction_shift_bps"]].round(4).to_string(index=False))
     for k in agents:
         if k in wide and f"{k} replica" in wide:
             c = compare(wide[k].to_numpy(), wide[f"{k} replica"].to_numpy(), dayv)

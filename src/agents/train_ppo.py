@@ -14,6 +14,12 @@ Reward        --reward vs_twap (default): mark-to-market reward minus that of a 
 Action        a in [-1, 1] scales the TWAP rate: this step sells m / (steps left) of the remaining
               inventory, m = 1 + a for a < 0 (pause ... TWAP) and m = 1 + 3a for a > 0 (TWAP ... 4x).
               a = 0 is exactly TWAP, so an untrained agent starts from the benchmark.
+Limit orders  --limit-orders: 2-D action [a, b]; a as above, b in [-1, 1] -> share max(0, b) of this step's
+              quantity posted as a passive limit order at our best price (filled by recorded market orders of
+              the other side, queue position modelled; unfilled part cancelled at the next decision). b <= 0 is
+              a pure market order, so an untrained agent still starts from TWAP. --maker-fee / --taker-fee in bps.
+Reaction      --reaction count|size: the market reacts to our market orders through the fitted Hawkes kernel
+              (follow-on orders deplete liquidity and move prices; see execution_env.py).
 Decisions     --decision 10 (default, 60 decisions in 10 minutes, 10-second features) or e.g. --decision 2
               (300 decisions, 1-second features: where the Hawkes signal added most in task 3.2).
 Days          training on the calibration days of benchmarks.py; evaluation on its evaluation episodes
@@ -49,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "data"))
 sys.path.insert(0, str(HERE.parent / "env"))
 import events as ev  # noqa: E402
-from execution_env import ExecutionEnv  # noqa: E402
+from execution_env import ExecutionEnv, load_reaction_model  # noqa: E402
 
 try:
     import torch
@@ -90,13 +96,18 @@ class TwapRelative(gym.ActionWrapper):
 
     def __init__(self, env):
         super().__init__(env)
-        self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
+        self.two = bool(getattr(env.unwrapped, "limit_orders", False))
+        self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2 if self.two else 1,), dtype=np.float32)
 
     def action(self, a):
-        a = float(np.clip(np.asarray(a).reshape(-1)[0], -1.0, 1.0))
-        m = 1 + a if a < 0 else 1 + 3 * a
+        v = np.clip(np.asarray(a, dtype=float).reshape(-1), -1.0, 1.0)
+        x = float(v[0])
+        m = 1 + x if x < 0 else 1 + 3 * x
         u = self.env.unwrapped
-        return np.array([min(1.0, m / (u.n_steps - u.k))], dtype=np.float32)
+        frac = min(1.0, m / (u.n_steps - u.k))
+        if self.two:
+            return np.array([frac, max(0.0, float(v[1])) if len(v) > 1 else 0.0], dtype=np.float32)
+        return np.array([frac], dtype=np.float32)
 
 
 # ------------------------------------------------------------------ setup ----
@@ -161,7 +172,7 @@ def evaluate_model(model, envs, episodes):
 
 
 def twap(envs, episodes):
-    return run_policy(envs, episodes, lambda O: np.zeros((len(O), 1), np.float32))     # a = 0 is TWAP
+    return run_policy(envs, episodes, lambda O: np.zeros((len(O), envs[0].action_space.shape[0]), np.float32))  # a = 0: TWAP
 
 
 def paired(r, twap_df):
@@ -211,7 +222,8 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     kw = dict(kw_common, use_hawkes=uh, extra_features=extra, shuffle_features=shuf)
     commit, dirty = git_info()
     config = {"agent": AGENTS[agent], "seed": seed, "market": a.market, "tag": a.tag, "size_mult": a.size_mult,
-              "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward, "action": "TWAP-relative, m in [0, 4]",
+              "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward,
+              "action": "TWAP-relative, m in [0, 4]" + (" + passive share max(0, b)" if a.limit_orders else ""),
               "ppo": dict(learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochs, gamma=a.gamma,
                           gae_lambda=a.gae, ent_coef=a.ent, clip_range=a.clip, log_std_init=a.log_std_init, net=a.net),
               "env": {k: v for k, v in kw.items() if k != "stats"}, "feature_stats": kw["stats"],
@@ -290,6 +302,11 @@ def main():
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--log-std-init", type=float, default=-1.0)
     ap.add_argument("--net", type=int, nargs="*", default=[64, 64])
+    ap.add_argument("--limit-orders", action="store_true", help="2-D action: pace + share posted passively")
+    ap.add_argument("--maker-fee", type=float, default=0.0, help="bps on passive fills")
+    ap.add_argument("--taker-fee", type=float, default=0.0, help="bps on market fills (agent and shadow TWAP)")
+    ap.add_argument("--reaction", default="none", choices=["none", "count", "size"],
+                    help="market reacts to our market orders through the fitted Hawkes kernel")
     ap.add_argument("--quick", action="store_true", help="smoke test: 20k steps, seed 0, 100 eval episodes")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
@@ -304,7 +321,8 @@ def main():
         a.tag = a.tag or "quick"
         episodes = episodes[:: max(1, len(episodes) // 100)]
     a.seeds = a.seeds if a.seeds is not None else list(cfg.get("seeds", {}).get("values", [0, 1, 2, 3, 4]))
-    a.tag = a.tag or f"x{a.size_mult:g}_d{a.decision}_{a.reward}"
+    a.tag = a.tag or (f"x{a.size_mult:g}_d{a.decision}_{a.reward}" + ("_lim" if a.limit_orders else "")
+                      + (f"_react{a.reaction}" if a.reaction != "none" else ""))
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
 
     train_data = load_days(a.market, c["calibration_days"])
@@ -312,6 +330,16 @@ def main():
     Q = a.size_mult * c["median_depth"]
     kw_common = dict(horizon=c["horizon_sec"], decision=a.decision, Q=Q, perm_impact_bps=gamma * Q, phi=0.0,
                      feature_horizon=a.feature_horizon)
+    if a.limit_orders:
+        kw_common.update(limit_orders=True)
+    if a.maker_fee or a.taker_fee:
+        kw_common.update(maker_fee_bps=a.maker_fee, taker_fee_bps=a.taker_fee)
+    if a.reaction != "none":
+        # Hawkes kernel and mean order sizes from the TRAINING days only (shared by every environment)
+        vol = {sd: sum(float(d[f"mkt_{sd}_vol"].sum()) for d in train_data.values()) for sd in ("buy", "sell")}
+        cnt = {sd: sum(float(d[f"mkt_{sd}_n"].sum()) for d in train_data.values()) for sd in ("buy", "sell")}
+        kw_common.update(reaction=a.reaction, reaction_model=load_reaction_model(a.market),
+                         reaction_sizes=[vol["buy"] / cnt["buy"], vol["sell"] / cnt["sell"]])
     # feature scaling from the training days (all candidate features), shared by every environment
     extras_all = sorted(set(sum((agent_features(x, a.market)[1] for x in a.agents), [])))
     kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True,
@@ -319,7 +347,11 @@ def main():
     print(f"{a.market}: train {len(c['calibration_days'])} days, evaluate on {len(episodes)} episodes "
           f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; decision every {a.decision} s "
           f"({n_ep_steps} steps, {a.feature_horizon}-s features); reward {a.reward}; {a.timesteps:,} steps per run; "
-          f"agents {[AGENTS[x] for x in a.agents]}; seeds {a.seeds}")
+          f"agents {[AGENTS[x] for x in a.agents]}; seeds {a.seeds}"
+          + ("; limit orders" if a.limit_orders else "") + (f"; fees maker {a.maker_fee} / taker {a.taker_fee} bps"
+                                                            if (a.maker_fee or a.taker_fee) else "")
+          + (f"; market reaction ({a.reaction}, mean order sizes {kw_common['reaction_sizes'][0]:.4g} / "
+             f"{kw_common['reaction_sizes'][1]:.4g})" if a.reaction != "none" else ""))
     out_root = ROOT / "results" / "rl" / a.market / a.tag
     out_root.mkdir(parents=True, exist_ok=True)
     tw_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, use_hawkes=True, **kw_common))

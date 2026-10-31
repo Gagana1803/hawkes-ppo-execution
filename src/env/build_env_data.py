@@ -5,6 +5,10 @@ build_env_data.py  -  tracker task 1.3: the order book on a 1-second grid, joine
 For every second of the session (the grid of hawkes_signal.py) it stores
     bid_px, bid_sz, ask_px, ask_sz      top 10 levels (best first) from the last book update <= t
     fresh                               1 if that update is at most 5 s old (Binance; always 1 for IEX)
+    mkt_buy_vol, mkt_sell_vol           market buy / sell volume in the second ending at t, (t-1, t]
+    mkt_buy_n, mkt_sell_n               number of market buy / sell orders in that second
+                                        (fills of passive limit orders and the size of the market's
+                                         reaction to the agent are computed from these)
     feature columns                     everything in data\processed\signal\<market>\<date>.csv.gz
                                         (mid, spread, queue imbalance, OFI, trade-flow imbalance,
                                          past returns, lambda_buy/sell, hawkes_imb, hawkes_net_h, ...)
@@ -76,6 +80,23 @@ def binance_deep(cfg, day, grid):
     return z["bid_px"][s], z["bid_sz"][s], z["ask_px"][s], z["ask_sz"][s], z["ok"][s] == 1
 
 
+def market_flow(cfg, market, day, grid):
+    """Market buy / sell volume and order counts per grid second (t-1, t]."""
+    e = ev.events(cfg, market, day)
+    t = e["t_sec"].to_numpy(float)
+    side = e["side"].to_numpy(int)
+    size = e["size"].to_numpy(float)
+    edges = np.r_[grid[0] - 1.0, grid]
+    out = {}
+    for nm, sd in (("buy", 1), ("sell", -1)):
+        m = side == sd
+        j = np.searchsorted(edges, t[m], side="left") - 1          # (edges[j], edges[j+1]] -> second j
+        ok = (j >= 0) & (j < len(grid))
+        out[f"mkt_{nm}_vol"] = np.bincount(j[ok], weights=size[m][ok], minlength=len(grid)).astype(np.float32)
+        out[f"mkt_{nm}_n"] = np.bincount(j[ok], minlength=len(grid)).astype(np.float32)
+    return out
+
+
 def build_day(cfg, market, day, out_dir):
     sig = ROOT / "data" / "processed" / "signal" / market / f"{day}.csv.gz"
     if not sig.exists():
@@ -109,8 +130,9 @@ def build_day(cfg, market, day, out_dir):
         ask_sz = np.hstack([ask_sz, np.where(ok[:, None], das, 0).astype(np.float32)])
         fresh = fresh & dok
         note = note or f" (deep book ok {100 * dok.mean():.1f}% of seconds)"
+    flow = market_flow(cfg, market, day, grid)
     np.savez_compressed(out_dir / f"{day}.npz", bid_px=bid_px.astype(np.float64), bid_sz=bid_sz,
-                        ask_px=ask_px.astype(np.float64), ask_sz=ask_sz, fresh=fresh.astype(np.int8), **feats)
+                        ask_px=ask_px.astype(np.float64), ask_sz=ask_sz, fresh=fresh.astype(np.int8), **flow, **feats)
     print(f"  {day} done{note}")
     return True
 

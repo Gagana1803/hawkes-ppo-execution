@@ -211,4 +211,36 @@ while not done:
     tot += r
 check("vs_twap reward of a TWAP agent is 0 under reaction", abs(tot) < 1e-9, f"({tot:.2e})")
 
+# 8. risk-adjusted shortfall: realised variance of the inventory P&L, known path; TWAP agent earns 0 under vs_twap
+def moving(a):
+    n = len(a["bid_px"])
+    shift = 0.01 * (np.arange(n) % 20 >= 10)                           # mid steps by 1 cent every 10 s
+    a["bid_px"] = a["bid_px"] + shift[:, None]
+    a["ask_px"] = a["ask_px"] + shift[:, None]
+
+
+make_day(tmp, "2026-01-09", edit=moving)
+e = ExecutionEnv("x", ["2026-01-09"], Q=1.0, decision=10, data_dir=tmp, risk_lambda=0.5)
+e.reset(options={"start": 0})
+done = False
+qv = 0.0
+while not done:
+    k = e.k
+    inv_after = 1 - (k + 1) / e.n_steps
+    *_, done, _, info = e.step([1.0 / (e.n_steps - k)])
+    if not done:
+        qv += (inv_after * 0.01 / mid * 1e4) ** 2                       # every 10-s step the mid moves by 1 cent
+check("risk_qv = sum of (inventory x mid move in bps)^2", abs(info["risk_qv"] - qv) < 1e-9, f"({info['risk_qv']:.4f})")
+e = ExecutionEnv("x", ["2026-01-09"], Q=1.0, decision=10, data_dir=tmp, risk_lambda=0.5, reward_mode="vs_twap")
+e.reset(options={"start": 0})
+tot, done = 0.0, False
+while not done:
+    _, r, done, _, _ = e.step([1.0 / (e.n_steps - e.k)])
+    tot += r
+check("vs_twap reward of a TWAP agent is 0 with the risk penalty", abs(tot) < 1e-9, f"({tot:.2e})")
+e = ExecutionEnv("x", ["2026-01-09"], Q=1.0, decision=10, data_dir=tmp, risk_lambda=0.5)
+e.reset(options={"start": 0})
+_, r, *_ = e.step([1.0])
+check("selling everything at once carries no inventory risk", abs(-r - (mid - 100.00) / mid * 1e4) < 1e-9)
+
 print("\nALL CHECKS PASSED" if ok else "\nSOME CHECKS FAILED")

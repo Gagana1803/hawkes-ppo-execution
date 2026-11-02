@@ -21,6 +21,8 @@ Reported (implementation shortfall, bps of the arrival mid; lower is better):
 --split validation   the evaluation episodes of benchmarks.py (validation days; BTC pseudo-validation).
                      Use this while developing. Test days stay untouched.
 --split test         the held-out test days (Phase 7 proper; needs the test days prepared first).
+--split train        the training days (in-sample). Only for the overfitting check: an agent that is better
+                     than another on training days but worse on validation days has overfitted.
 
 Run from the project folder:
     python src\eval\evaluate.py --market binance --tag x2_d10_vs_twap
@@ -81,7 +83,9 @@ def run_batched(envs, episodes, act):
             drift = sum(q / e.Q * (e.arrival_mid - mid[e.i0 + k * e.decision]) / e.arrival_mid * 1e4 for k, q, _ in e.fills)
             rows.append({"day": d, "start": int(s), "shortfall_bps": info["shortfall_bps"], "drift_bps": drift,
                          "execution_bps": info["shortfall_bps"] - drift, "passive_share": info.get("passive_share", 0.0),
-                         "fees_bps": info.get("fees_bps", 0.0), "reaction_shift_bps": info.get("reaction_shift_bps", 0.0)})
+                         "fees_bps": info.get("fees_bps", 0.0), "reaction_shift_bps": info.get("reaction_shift_bps", 0.0),
+                         "risk_qv": info.get("risk_qv", 0.0),
+                         "objective_bps": info["shortfall_bps"] + getattr(e, "risk_lambda", 0.0) * info.get("risk_qv", 0.0)})
             paths.append(inv[j])
             shares.append(shr[j])
     run_batched.shares = np.array(shares)
@@ -168,7 +172,7 @@ def main():
     ap = argparse.ArgumentParser(description="Evaluate all strategies on the same episodes (tasks 7.1, 7.2)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--tag", default="x2_d10_vs_twap")
-    ap.add_argument("--split", default="validation", choices=["validation", "test"])
+    ap.add_argument("--split", default="validation", choices=["validation", "test", "train"])
     a = ap.parse_args()
     cfg = ev.load_config()
     try:
@@ -194,11 +198,11 @@ def main():
         episodes = list(pd.read_csv(ROOT / "results" / "benchmarks" / f"{a.market}_eval_episodes.csv")
                         .itertuples(index=False, name=None))
     else:
-        days = [d for d in ev.days(cfg, a.market, ("test",), need_book=True)
+        days = [d for d in ev.days(cfg, a.market, (a.split,), need_book=True)
                 if (ROOT / "data" / "processed" / "env" / a.market / f"{d}.npz").exists()]
         if not days:
-            sys.exit("no test-day environment files yet - the test days have to be prepared first (Phase 7)")
-        label = "test days"
+            sys.exit(f"no {a.split}-day environment files yet - the {a.split} days have to be prepared first")
+        label = f"{a.split} days" + (" (IN-SAMPLE: the agents were trained on these days)" if a.split == "train" else "")
         episodes = None
     folder = ROOT / "data" / "processed" / "env" / a.market
     data = {d: dict(np.load(folder / f"{d}.npz")) for d in days}
@@ -209,7 +213,7 @@ def main():
                   feature_horizon=env_cfg.get("feature_horizon", 10), stats=stats_,
                   extra_features=env_cfg.get("extra_features") or [], shuffle_features=env_cfg.get("shuffle_features") or [])
         for k_ in ("limit_orders", "maker_fee_bps", "taker_fee_bps", "reaction", "reaction_model", "reaction_sizes",
-                   "reaction_gamma", "fill_model"):
+                   "reaction_gamma", "fill_model", "risk_lambda"):
             if env_cfg.get(k_) is not None:
                 kw[k_] = env_cfg[k_]
         return [ExecutionEnv(a.market, days, data=data, use_hawkes=use_hawkes, **kw) for _ in range(BATCH)]
@@ -218,7 +222,7 @@ def main():
     if episodes is None:
         episodes = B.episode_set(base_envs[0], e0["horizon"])
         pd.DataFrame(episodes, columns=["day", "start"]).to_csv(
-            ROOT / "results" / "benchmarks" / f"{a.market}_test_episodes.csv", index=False)
+            ROOT / "results" / "benchmarks" / f"{a.market}_{a.split}_episodes.csv", index=False)
     print(f"{a.market} {a.tag}: {len(episodes)} episodes on {len(days)} days ({label}); "
           f"decision {e0['decision']} s; {len(runs)} trained runs")
 
@@ -236,6 +240,16 @@ def main():
         r["strategy"], r["seed"] = "TWAP passive", -1
         results.append(r)
         paths["TWAP passive"] = p.mean(axis=0)
+    lam = float(e0.get("risk_lambda") or 0.0)
+    if lam:                                            # Almgren-Chriss matched to the risk aversion:
+        sig2_tau = cal["sigma_bps_per_sqrt_sec"] ** 2 * e0["decision"]      # phi = lambda sigma^2 tau per step
+        eta = max(cal["temporary_impact"]["eta_bps"], 1e-9)
+        u_m = n_steps * float(np.arccosh(1 + lam * sig2_tau / (2 * eta)))
+        r, p = run_batched(base_envs, episodes, schedule_policy(B.ac_path(n_steps, u_m)))
+        r["strategy"], r["seed"] = "AC risk-matched", -1
+        results.append(r)
+        paths["AC risk-matched"] = p.mean(axis=0)
+        print(f"  risk-adjusted shortfall: lambda {lam:g} per bps^2 -> matched Almgren-Chriss urgency u = {u_m:.2f}")
     print("  benchmarks done")
     share_paths, models_by_agent, env_by_agent = {}, {}, {}
     hist_rows = []
@@ -256,7 +270,9 @@ def main():
             hist_rows.append({"agent": c["agent"], "seed": c["seed"], "first_eval": hh.val_minus_twap.iloc[0],
                               "last_eval": hh.val_minus_twap.iloc[-1], "best_eval": hh.val_minus_twap.min()})
         print(f"  {run.name} done")
-    AGENT_ORDER = ["PPO", "PPO+", "Hawkes-PPO", "Hawkes-PPO v2", "Hawkes-PPO v2 shuffled"]
+    AGENT_ORDER = ["PPO", "PPO+", "Hawkes-PPO", "Hawkes-PPO v2", "Hawkes-PPO v2 shuffled",
+                   "PPO+fc-base", "PPO+fc-plus", "PPO+fc-hawkes", "PPO+fc-shuffled",
+                   "Risk-PPO", "Hawkes-Risk-PPO", "Hawkes-Risk-PPO shuffled"]
     agents = [k for k in AGENT_ORDER if k in paths] + sorted(k for k in paths if isinstance(paths[k], list)
                                                             and k not in AGENT_ORDER)
     for k in agents:
@@ -290,6 +306,7 @@ def main():
     dayv = wide.index.get_level_values(0).to_numpy()
     tw = wide["TWAP"].to_numpy()
     order = ["TWAP", "AC u=1", "AC u=2", "AC u=4", "dump"] + (["TWAP passive"] if limit else []) + \
+        (["AC risk-matched"] if lam else []) + \
         [x for k in agents for x in (k, f"{k} ensemble", f"{k} replica") if x in wide]
     comp = {c: ep.groupby(["strategy", "day", "start"])[c].mean().unstack(0).loc[[tuple(e) for e in episodes]]
             for c in ("drift_bps", "execution_bps")}
@@ -313,7 +330,10 @@ def main():
     summ = pd.DataFrame(rows)
 
     PAIRS = [("Hawkes-PPO v2", "PPO"), ("Hawkes-PPO v2", "PPO+"), ("Hawkes-PPO v2", "Hawkes-PPO v2 shuffled"),
-             ("PPO+", "PPO"), ("Hawkes-PPO", "PPO")]
+             ("PPO+", "PPO"), ("Hawkes-PPO", "PPO"),
+             ("PPO+fc-hawkes", "PPO+fc-plus"), ("PPO+fc-hawkes", "PPO+fc-shuffled"), ("PPO+fc-hawkes", "PPO+fc-base"),
+             ("PPO+fc-base", "PPO"), ("PPO+fc-plus", "PPO+fc-base"),
+             ("Hawkes-Risk-PPO", "Risk-PPO"), ("Hawkes-Risk-PPO", "Hawkes-Risk-PPO shuffled"), ("Risk-PPO", "PPO")]
     PAIRS += [(f"{x} ensemble", f"{y} ensemble") for x, y in PAIRS]
     pairs = {}
     for x, y in PAIRS:
@@ -369,6 +389,31 @@ def main():
         pd.DataFrame(pairs).T.to_csv(out / f"{stem}_agent_comparisons.csv")
     print("\nby day (difference to TWAP, bps):")
     print(by_day.to_string())
+    if lam:
+        # ---------------- risk-adjusted objective: shortfall + lambda x realised variance of the inventory P&L ----
+        wo = ep.groupby(["strategy", "day", "start"])["objective_bps"].mean().unstack(0).loc[[tuple(e) for e in episodes]]
+        twr = wo["TWAP"].to_numpy()
+        rows_o = []
+        for s_ in [x for x in order if x in wo]:
+            xo = wo[s_].to_numpy()
+            xs = wide[s_].to_numpy()
+            ro = {"strategy": s_, "objective_mean": xo.mean(), "shortfall_mean": xs.mean(), "shortfall_std": xs.std(ddof=1),
+                  "shortfall_CVaR95": cvar(xs), "risk_term_mean": xo.mean() - xs.mean()}
+            if s_ != "TWAP":
+                ro.update({f"obj_vs_TWAP_{k}": v for k, v in compare(xo, twr, dayv).items()})
+            rows_o.append(ro)
+        so = pd.DataFrame(rows_o)
+        so.to_csv(out / f"{stem}_objective.csv", index=False)
+        print(f"\n================ risk-adjusted objective = shortfall + {lam:g} x realised variance of the inventory P&L "
+              f"(bps; lower = better) ================")
+        print(so[["strategy", "objective_mean", "shortfall_mean", "shortfall_std", "shortfall_CVaR95", "risk_term_mean",
+                  "obj_vs_TWAP_diff", "obj_vs_TWAP_t", "obj_vs_TWAP_ci_lo", "obj_vs_TWAP_ci_hi"]].round(4).to_string(index=False))
+        print("\nagent comparisons on the objective (same episodes; negative = first agent better):")
+        for x, y in PAIRS:
+            if x in wo and y in wo:
+                c = compare(wo[x].to_numpy(), wo[y].to_numpy(), dayv)
+                print(f"  {x} minus {y}: {c['diff']:+.4f}, paired t {c['t']:.2f} (p {c['p_t']:.3f}), 95% CI "
+                      f"[{c['ci_lo']:+.4f}, {c['ci_hi']:+.4f}], days resampled [{c['ci_day_lo']:+.4f}, {c['ci_day_hi']:+.4f}]")
     if hist_rows:
         h = pd.DataFrame(hist_rows)
         print("\nlearning check (validation difference to TWAP during training; 'last' should not be worse than 'first'):")

@@ -69,7 +69,14 @@ except ImportError:
 
 ROOT = ev.ROOT
 AGENTS = {"base": "PPO", "hawkes": "Hawkes-PPO", "plus": "PPO+", "hawkes2": "Hawkes-PPO v2",
-          "shuffled": "Hawkes-PPO v2 shuffled"}
+          "shuffled": "Hawkes-PPO v2 shuffled",
+          # version 5: one condensed input each (forecast_features.py), so the learning cost is identical
+          "fc_base": "PPO+fc-base", "fc_plus": "PPO+fc-plus", "fc_hawkes": "PPO+fc-hawkes", "fc_shuffled": "PPO+fc-shuffled",
+          # one condensed RISK input each (risk_features.py: forecast of the next 60-s move size); use with --risk-lambda
+          "riskbase": "Risk-PPO", "riskhawkes": "Hawkes-Risk-PPO", "riskshuf": "Hawkes-Risk-PPO shuffled"}
+RISK_AGENTS = {"riskbase": (["risk_base_60"], []), "riskhawkes": (["risk_hawkes_60"], []),
+               "riskshuf": (["risk_hawkes_60"], ["risk_hawkes_60"])}
+FC_HORIZON = 60
 # non-Hawkes extra inputs for the PPO+ control (same number as the selected v2 Hawkes features)
 PLUS_POOL = ["ofi_60", "tfi_60", "rv_60", "n_60", "rv_10", "n_10"]
 
@@ -78,6 +85,10 @@ def agent_features(agent, market):
     """(use_hawkes, extra_features, shuffle_features) for each agent type."""
     if agent in ("base", "hawkes"):
         return agent == "hawkes", [], []
+    if agent in RISK_AGENTS:
+        return False, RISK_AGENTS[agent][0], RISK_AGENTS[agent][1]
+    if agent.startswith("fc_"):
+        return False, [f"fc{FC_HORIZON}_{agent[3:]}"], []
     p = ROOT / "results" / "signal" / f"{market}_gate_v2_selected.json"
     if not p.exists():
         sys.exit(f"{p} missing - run hawkes_gate_v2.py first (agents plus / hawkes2 / shuffled need its selection)")
@@ -303,6 +314,8 @@ def main():
     ap.add_argument("--log-std-init", type=float, default=-1.0)
     ap.add_argument("--net", type=int, nargs="*", default=[64, 64])
     ap.add_argument("--limit-orders", action="store_true", help="2-D action: pace + share posted passively")
+    ap.add_argument("--risk-lambda", type=float, default=0.0,
+                    help="risk-adjusted shortfall: penalty per bps^2 of the inventory's step P&L (0 = risk-neutral)")
     ap.add_argument("--fill-model", default="proportional", choices=["proportional", "min"],
                     help="how cancellations at our price move us in the queue (see execution_env.py)")
     ap.add_argument("--maker-fee", type=float, default=0.0, help="bps on passive fills")
@@ -324,7 +337,8 @@ def main():
         episodes = episodes[:: max(1, len(episodes) // 100)]
     a.seeds = a.seeds if a.seeds is not None else list(cfg.get("seeds", {}).get("values", [0, 1, 2, 3, 4]))
     a.tag = a.tag or (f"x{a.size_mult:g}_d{a.decision}_{a.reward}" + ("_lim" if a.limit_orders else "")
-                      + (f"_react{a.reaction}" if a.reaction != "none" else ""))
+                      + (f"_react{a.reaction}" if a.reaction != "none" else "")
+                      + (f"_risk{a.risk_lambda:g}" if a.risk_lambda else ""))
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
 
     train_data = load_days(a.market, c["calibration_days"])
@@ -334,6 +348,8 @@ def main():
                      feature_horizon=a.feature_horizon)
     if a.limit_orders:
         kw_common.update(limit_orders=True, fill_model=a.fill_model)
+    if a.risk_lambda:
+        kw_common.update(risk_lambda=a.risk_lambda)
     if a.maker_fee or a.taker_fee:
         kw_common.update(maker_fee_bps=a.maker_fee, taker_fee_bps=a.taker_fee)
     if a.reaction != "none":
@@ -352,6 +368,7 @@ def main():
           f"agents {[AGENTS[x] for x in a.agents]}; seeds {a.seeds}"
           + ("; limit orders" if a.limit_orders else "") + (f"; fees maker {a.maker_fee} / taker {a.taker_fee} bps"
                                                             if (a.maker_fee or a.taker_fee) else "")
+          + (f"; risk-adjusted shortfall, lambda {a.risk_lambda:g} per bps^2" if a.risk_lambda else "")
           + (f"; market reaction ({a.reaction}, mean order sizes {kw_common['reaction_sizes'][0]:.4g} / "
              f"{kw_common['reaction_sizes'][1]:.4g})" if a.reaction != "none" else ""))
     out_root = ROOT / "results" / "rl" / a.market / a.tag

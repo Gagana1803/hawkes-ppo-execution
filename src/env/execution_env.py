@@ -72,6 +72,14 @@ Extensions (31 Oct, all off by default, so earlier results are reproduced exactl
          The shadow TWAP has its own reaction state. The observed features are those of the recorded
          market (the agent does not see the reaction in its Hawkes features).
 
+Risk-adjusted shortfall (1 Nov, off by default): risk_lambda > 0 subtracts, every step, risk_lambda x
+         (inventory left / Q x mid move until the next decision in bps)^2, the step's contribution to the
+         realised variance of the inventory's mark-to-market P&L. Its expectation is risk_lambda x
+         (inventory / Q)^2 x local variance, so a forecast of short-term volatility tells the agent when holding
+         inventory is expensive (Almgren-Chriss with time-varying volatility). With reward_mode="vs_twap" the
+         shadow TWAP's own term is added back, as for the price moves. info["risk_qv"] is the episode sum, so
+         objective = shortfall + risk_lambda x risk_qv.
+
 Usage:
     from execution_env import ExecutionEnv, make_days
     env = ExecutionEnv("binance", make_days("binance", "train"), use_hawkes=True)
@@ -154,7 +162,7 @@ class ExecutionEnv(gym.Env):
                  perm_impact_bps=0.0, stats=None, Q=None, seed=None, data_dir=None, data=None,
                  reward_mode="is", feature_horizon=10, extra_features=None, shuffle_features=None,
                  limit_orders=False, maker_fee_bps=0.0, taker_fee_bps=0.0, reaction=None, reaction_model=None,
-                 reaction_sizes=None, reaction_gamma=None, fill_model="proportional"):
+                 reaction_sizes=None, reaction_gamma=None, fill_model="proportional", risk_lambda=0.0):
         super().__init__()
         if not days:
             raise ValueError("no days given (run build_env_data.py first?)")
@@ -196,6 +204,7 @@ class ExecutionEnv(gym.Env):
         if fill_model not in ("proportional", "min"):
             raise ValueError("fill_model must be 'proportional' or 'min'")
         self.fill_model = fill_model
+        self.risk_lambda = float(risk_lambda)
         self.maker_fee, self.taker_fee = float(maker_fee_bps) / 1e4, float(taker_fee_bps) / 1e4
         self.action_space = spaces.Box(0.0, 1.0, shape=(2 if self.limit_orders else 1,), dtype=np.float32)
         self._hit = 1 if side == "sell" else 0                        # Hawkes dimension of our orders (sell = 1)
@@ -267,6 +276,7 @@ class ExecutionEnv(gym.Env):
         self._tw = self._new_book_state()     # the same for a shadow TWAP order (reward_mode="vs_twap")
         self.tw_inventory = self.Q
         self.fills, self.tw_fills = [], []
+        self.risk_qv = 0.0
         return self._obs(), {}
 
     def _obs(self):
@@ -449,6 +459,12 @@ class ExecutionEnv(gym.Env):
             self._react_to(i + self.decision, self._st)
         if mtm and not last:                                     # inventory marked to the next decision's mid
             reward += sign * (mid_j - mid_i) * self.inventory * scale
+        if not last:                                             # realised variance of the inventory's P&L
+            mid_n = mid_j if mtm else 0.5 * (self.d["bid_px"][i + self.decision, 0] + self.d["ask_px"][i + self.decision, 0])
+            dm = (mid_n - mid_i) / self.arrival_mid * 1e4
+            qv = (self.inventory / self.Q * dm) ** 2
+            self.risk_qv += qv
+            reward -= self.risk_lambda * qv
         if self.reward_mode == "vs_twap":                        # minus the same for a shadow TWAP order
             qt = self.tw_inventory if last else self.tw_inventory / (self.n_steps - self.k)
             if qt > 1e-12:
@@ -458,6 +474,8 @@ class ExecutionEnv(gym.Env):
                 self.tw_fills.append((self.k, qt, cash_t / qt))
             if not last:
                 reward -= sign * (mid_j - mid_i) * self.tw_inventory * scale
+                if self.risk_lambda:
+                    reward += self.risk_lambda * (self.tw_inventory / self.Q * dm) ** 2
         reward -= self.phi * (self.inventory / self.Q) ** 2
         self.k += 1
         done = self.k >= self.n_steps
@@ -468,7 +486,7 @@ class ExecutionEnv(gym.Env):
                     "beyond_depth_share": self._st["exhausted"] / self.Q,
                     "passive_share": self._st["passive"] / self.Q, "fees_bps": fee_bps,
                     "induced_same_share": self._st["induced_same"] / self.Q,
-                    "reaction_shift_bps": self._st["shift"]}
+                    "reaction_shift_bps": self._st["shift"], "risk_qv": self.risk_qv}
         return (self._obs() if not done else np.zeros(self.observation_space.shape, np.float32)), reward, done, False, info
 
     def episode_return_bps(self):

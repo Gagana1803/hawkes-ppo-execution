@@ -23,6 +23,7 @@ training R2 per set).
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def main():
     a = ap.parse_args()
     cfg = ev.load_config()
     folder = ROOT / "data" / "processed" / "env" / a.market
-    files = sorted(folder.glob("*.npz"))
+    files = sorted(q for q in folder.glob("*.npz") if not q.stem.endswith("_tmp"))
     train_days = set(ev.days(cfg, a.market, ("train",), need_book=True))
     data = {f.stem: dict(np.load(f)) for f in files}
     train = {d: v for d, v in data.items() if d in train_days}
@@ -116,7 +117,9 @@ def main():
         for name, (cols, beta, sd) in fitted.items():
             arr2 = shuffled(arr, sel, f.stem) if name == "shuffled" else arr
             arr[f"fc{H}_{name}"] = (design(arr2, cols, st) @ beta / sd).astype(np.float32)
-        np.savez_compressed(f, **arr)
+        tmp = f.with_name(f.stem + "_tmp.npz")          # write to a temporary file, then replace
+        np.savez_compressed(tmp, **arr)
+        os.replace(tmp, f)
         print(f"  {f.stem}: forecast columns written")
     out = ROOT / "results" / "signal"
     out.mkdir(parents=True, exist_ok=True)

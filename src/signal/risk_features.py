@@ -22,6 +22,7 @@ Outputs: the two columns; results\signal\<market>_risk_features.json (coefficien
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -119,7 +120,9 @@ def main():
         f = f.drop(columns=["_y"])
         f["risk_base_60"] = mb.predict(f).astype(np.float32)
         f["risk_hawkes_60"] = mh.predict(f).astype(np.float32)
-        f.to_csv(sig / f"{d}.csv.gz", index=False)
+        tmp = sig / f"{d}.csv.gz.tmp"                      # write to a temporary file, then replace: an
+        f.to_csv(tmp, index=False, compression="gzip", float_format="%.10g")  # interruption never damages a file
+        os.replace(tmp, sig / f"{d}.csv.gz")
         p = env_dir / f"{d}.npz"
         if p.exists():
             z = dict(np.load(p))
@@ -128,7 +131,9 @@ def main():
                 continue
             z["risk_base_60"] = f["risk_base_60"].to_numpy(np.float32)
             z["risk_hawkes_60"] = f["risk_hawkes_60"].to_numpy(np.float32)
-            np.savez_compressed(p, **z)
+            tmpz = p.with_name(p.stem + "_tmp.npz")
+            np.savez_compressed(tmpz, **z)
+            os.replace(tmpz, p)
             n_env += 1
     out = ROOT / "results" / "signal"
     out.mkdir(parents=True, exist_ok=True)

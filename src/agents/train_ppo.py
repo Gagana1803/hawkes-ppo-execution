@@ -20,6 +20,15 @@ Limit orders  --limit-orders: 2-D action [a, b]; a as above, b in [-1, 1] -> sha
               a pure market order, so an untrained agent still starts from TWAP. --maker-fee / --taker-fee in bps.
 Reaction      --reaction count|size: the market reacts to our market orders through the fitted Hawkes kernel
               (follow-on orders deplete liquidity and move prices; see execution_env.py).
+Warm start    --warm-start TAG [--warm-from base]: every agent starts from the FINAL model of agent --warm-from
+              (default PPO) with the same seed in run TAG, instead of from scratch. Weights for inputs the source
+              model did not have start at zero, so at step 0 every agent acts exactly like the source model and
+              only has to learn whether the extra inputs help (checked and printed before training). The source
+              run's feature scaling is reused; the environment settings must match it. Use with a smaller budget,
+              e.g. --timesteps 500000; agent 'base' then is "PPO trained further", the control.
+Input noise   --input-noise SIGMA: during TRAINING only, Gaussian noise with sd SIGMA (in standardised units) is
+              added to the extra inputs (everything beyond the 7 standard inputs), so the agent cannot rely on
+              exact chance patterns of the training days (against overfitting). Evaluation is without noise.
 Decisions     --decision 10 (default, 60 decisions in 10 minutes, 10-second features) or e.g. --decision 2
               (300 decisions, 1-second features: where the Hawkes signal added most in task 3.2).
 Days          training on the calibration days of benchmarks.py; evaluation on its evaluation episodes
@@ -55,7 +64,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "data"))
 sys.path.insert(0, str(HERE.parent / "env"))
 import events as ev  # noqa: E402
-from execution_env import ExecutionEnv, load_reaction_model  # noqa: E402
+from execution_env import ExecutionEnv, feature_names, load_reaction_model  # noqa: E402
 
 try:
     import torch
@@ -119,6 +128,79 @@ class TwapRelative(gym.ActionWrapper):
         if self.two:
             return np.array([frac, max(0.0, float(v[1])) if len(v) > 1 else 0.0], dtype=np.float32)
         return np.array([frac], dtype=np.float32)
+
+
+class InputNoise(gym.ObservationWrapper):
+    """Training only: add N(0, sigma^2) to the observation entries in idx (the extra inputs)."""
+
+    def __init__(self, env, idx, sigma, seed):
+        super().__init__(env)
+        self.idx, self.sigma = np.asarray(idx, int), float(sigma)
+        self.rng = np.random.default_rng(seed)
+
+    def observation(self, o):
+        if len(self.idx) and self.sigma > 0 and np.any(o):    # terminal observations (all zero) stay untouched
+            o = o.copy()
+            o[self.idx] += self.rng.normal(0.0, self.sigma, len(self.idx)).astype(o.dtype)
+        return o
+
+
+def obs_names(env_kw):
+    """Names of the observation entries, in order (as built by ExecutionEnv._obs)."""
+    base, hawkes = feature_names(env_kw.get("feature_horizon", 10))
+    extra = [c for c in (env_kw.get("extra_features") or []) if c not in base]
+    return ["_time_left", "_inventory"] + base + (hawkes if env_kw.get("use_hawkes") else []) + extra
+
+
+WARM_KEYS = ("horizon", "decision", "Q", "perm_impact_bps", "feature_horizon", "limit_orders", "fill_model",
+             "risk_lambda", "reaction", "maker_fee_bps", "taker_fee_bps")
+
+
+def env_mismatch(kw, src):
+    """Environment settings in which the new run differs from the source run (must be none for a warm start)."""
+    bad = []
+    for k in WARM_KEYS:
+        x, y = kw.get(k), src.get(k)
+        if isinstance(x, str) or isinstance(y, str):
+            if (x or "") != (y or ""):
+                bad.append(f"{k}: {y} -> {x}")
+        elif not np.isclose(float(x or 0), float(y or 0), rtol=1e-9, atol=1e-12):
+            bad.append(f"{k}: {y} -> {x}")
+    return bad
+
+
+def warm_source(a, seed):
+    d = ROOT / "results" / "rl" / a.market / a.warm_start / f"{a.warm_from}_seed{seed}"
+    if not (d / "final_model.zip").exists():
+        sys.exit(f"warm start: {d / 'final_model.zip'} missing")
+    with open(d / "config.json") as f:
+        return d, json.load(f)
+
+
+def warm_copy(model, src_model, src_names, tgt_names):
+    """Copy the source policy into model; input weights of new inputs start at zero."""
+    sd_t, sd_s = model.policy.state_dict(), src_model.policy.state_dict()
+    if set(sd_t) != set(sd_s):
+        sys.exit("warm start: source and new network differ in structure (use the same --net)")
+    new, n_remap = {}, 0
+    for k, w in sd_t.items():
+        v = sd_s[k]
+        if v.shape == w.shape and not (v.dim() == 2 and v.shape[1] == len(src_names) != len(tgt_names)):
+            new[k] = v.clone()
+        elif v.dim() == 2 and v.shape[1] == len(src_names) and w.shape == (v.shape[0], len(tgt_names)):
+            x = torch.zeros_like(w)
+            for j, nm in enumerate(tgt_names):
+                if nm in src_names:
+                    x[:, j] = v[:, src_names.index(nm)]
+            new[k] = x
+            n_remap += 1
+        else:
+            sys.exit(f"warm start: cannot map parameter {k} {tuple(v.shape)} -> {tuple(w.shape)}")
+    missing = [nm for nm in src_names if nm not in tgt_names]
+    if missing:
+        sys.exit(f"warm start: the new agent lacks inputs of the source model: {missing}")
+    model.policy.load_state_dict(new)
+    return n_remap
 
 
 # ------------------------------------------------------------------ setup ----
@@ -231,6 +313,18 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     run_dir.mkdir(parents=True, exist_ok=True)
     uh, extra, shuf = agent_features(agent, a.market)
     kw = dict(kw_common, use_hawkes=uh, extra_features=extra, shuffle_features=shuf)
+    tgt_names = obs_names(kw)
+    base_names = obs_names(dict(kw, use_hawkes=False, extra_features=[]))
+    noise_idx = [j for j, nm in enumerate(tgt_names) if nm not in base_names]
+    warm = None
+    if a.warm_start:
+        src_dir, src_cfg = warm_source(a, seed)
+        bad = env_mismatch(kw, src_cfg["env"])
+        if bad:
+            sys.exit(f"warm start: environment settings differ from the source run: {bad}")
+        src_names = obs_names(src_cfg["env"])
+        warm = {"from_tag": a.warm_start, "from_agent": a.warm_from, "from_run": str(src_dir.relative_to(ROOT)),
+                "new_inputs_start_at_zero": [nm for nm in tgt_names if nm not in src_names]}
     commit, dirty = git_info()
     config = {"agent": AGENTS[agent], "seed": seed, "market": a.market, "tag": a.tag, "size_mult": a.size_mult,
               "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward,
@@ -240,6 +334,8 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
               "env": {k: v for k, v in kw.items() if k != "stats"}, "feature_stats": kw["stats"],
               "train_days": c["calibration_days"], "eval_days": c["evaluation_days"], "eval_label": c["evaluation_label"],
               "n_eval_episodes": len(episodes), "reported_model": "final", "git_commit": commit,
+              "warm_start": warm, "input_noise": {"sd": a.input_noise, "inputs": [tgt_names[j] for j in noise_idx]}
+              if a.input_noise else None,
               "git_src_uncommitted_changes": dirty,
               "versions": {"python": platform.python_version(), "numpy": np.__version__, "torch": torch.__version__,
                            "stable_baselines3": __import__("stable_baselines3").__version__, "gymnasium": gym.__version__},
@@ -250,7 +346,10 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     def make(i):
         def _f():
             e = ExecutionEnv(a.market, list(train_data), data=train_data, seed=seed * 1000 + i, reward_mode=a.reward, **kw)
-            return Monitor(TwapRelative(e))
+            w = TwapRelative(e)
+            if a.input_noise and noise_idx:
+                w = InputNoise(w, noise_idx, a.input_noise, seed * 1000 + i + 500)
+            return Monitor(w)
         return _f
     venv = DummyVecEnv([make(i) for i in range(a.n_envs)])
     venv.seed(seed)
@@ -265,6 +364,22 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     except ImportError:
         pass
     model.set_logger(configure(str(run_dir), fmts))
+    if warm:
+        src_model = PPO.load(src_dir / "final_model.zip", device="cpu")
+        warm_copy(model, src_model, src_names, tgt_names)
+        r0, s0 = evaluate_model(model, eval_envs, episodes), evaluate_model(src_model, [TwapRelative(ExecutionEnv(
+            a.market, list(eval_data), data=eval_data, **{k: v for k, v in kw_common.items()},
+            use_hawkes=bool(src_cfg["env"].get("use_hawkes")), extra_features=src_cfg["env"].get("extra_features") or [],
+            shuffle_features=src_cfg["env"].get("shuffle_features") or [])) for _ in range(EVAL_BATCH)], episodes)
+        gap = float(np.max(np.abs(r0.shortfall_bps.to_numpy() - s0.shortfall_bps.to_numpy())))
+        warm["start_diff_vs_twap"], warm["max_gap_to_source_bps"] = paired(r0, twap_df)[0], gap
+        print(f"  {name}: warm start from {warm['from_run']} (new inputs at zero: {warm['new_inputs_start_at_zero'] or 'none'}); "
+              f"before training {warm['start_diff_vs_twap']:+.3f} vs TWAP, largest gap to the source model {gap:.1e} bps")
+        if gap > 1e-6:
+            sys.exit("warm start: the new model does not reproduce the source model at step 0 - stopped")
+        with open(run_dir / "config.json", "w") as f:
+            json.dump(dict(config, warm_start=warm), f, indent=2, default=float)
+        del src_model
     t0 = time.time()
     cb = EvalHistory(eval_envs, episodes, a.eval_freq, run_dir, twap_df)
     model.learn(total_timesteps=a.timesteps, callback=cb)
@@ -280,7 +395,8 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
            "twap_shortfall_mean": twap_df.shortfall_bps.mean(), "final_diff_vs_twap": diff, "final_t": t,
            "final_first_half_share": r.first_half_share.mean(),
            "best_ckpt_diff_vs_twap_optimistic": best.val_minus_twap, "best_ckpt_timesteps": int(best.timesteps),
-           "minutes": (time.time() - t0) / 60, "git_commit": commit}
+           "minutes": (time.time() - t0) / 60, "git_commit": commit,
+           "warm_start_diff_vs_twap": warm["start_diff_vs_twap"] if warm else None}
     pd.Series(res).to_json(run_dir / "result.json")
     print(f"  {name}: final model {res['final_shortfall_mean']:.3f} bps vs TWAP {res['twap_shortfall_mean']:.3f} "
           f"(diff {diff:+.3f}, t {t:.2f}); best checkpoint {best.val_minus_twap:+.3f} at {int(best.timesteps):,} "
@@ -322,6 +438,11 @@ def main():
     ap.add_argument("--taker-fee", type=float, default=0.0, help="bps on market fills (agent and shadow TWAP)")
     ap.add_argument("--reaction", default="none", choices=["none", "count", "size"],
                     help="market reacts to our market orders through the fitted Hawkes kernel")
+    ap.add_argument("--warm-start", default=None, metavar="TAG",
+                    help="start every agent from the final model of --warm-from (same seed) in run TAG")
+    ap.add_argument("--warm-from", default="base", choices=list(AGENTS), help="source agent for --warm-start")
+    ap.add_argument("--input-noise", type=float, default=0.0,
+                    help="sd of Gaussian noise added to the extra inputs during training only (standardised units)")
     ap.add_argument("--quick", action="store_true", help="smoke test: 20k steps, seed 0, 100 eval episodes")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
@@ -362,6 +483,9 @@ def main():
     extras_all = sorted(set(sum((agent_features(x, a.market)[1] for x in a.agents), [])))
     kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True,
                                       extra_features=extras_all, **kw_common).stats
+    if a.warm_start:                                    # scale the source model's inputs exactly as it was trained
+        src_stats = warm_source(a, a.seeds[0])[1]["feature_stats"]
+        kw_common["stats"].update({k: tuple(v) for k, v in src_stats.items()})
     print(f"{a.market}: train {len(c['calibration_days'])} days, evaluate on {len(episodes)} episodes "
           f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; decision every {a.decision} s "
           f"({n_ep_steps} steps, {a.feature_horizon}-s features); reward {a.reward}; {a.timesteps:,} steps per run; "
@@ -369,6 +493,8 @@ def main():
           + ("; limit orders" if a.limit_orders else "") + (f"; fees maker {a.maker_fee} / taker {a.taker_fee} bps"
                                                             if (a.maker_fee or a.taker_fee) else "")
           + (f"; risk-adjusted shortfall, lambda {a.risk_lambda:g} per bps^2" if a.risk_lambda else "")
+          + (f"; WARM START from {a.warm_from} in {a.warm_start}" if a.warm_start else "")
+          + (f"; input noise sd {a.input_noise:g} on extra inputs (training only)" if a.input_noise else "")
           + (f"; market reaction ({a.reaction}, mean order sizes {kw_common['reaction_sizes'][0]:.4g} / "
              f"{kw_common['reaction_sizes'][1]:.4g})" if a.reaction != "none" else ""))
     out_root = ROOT / "results" / "rl" / a.market / a.tag

@@ -50,6 +50,8 @@ import benchmarks as B  # noqa: E402
 
 ROOT = ev.ROOT
 BATCH = 64
+TEACHERS = {"const": "Teacher: constant AC", "base": "Teacher: standard forecast", "hawkes": "Teacher: Hawkes forecast",
+            "hshuf": "Teacher: placebo"}
 N_BOOT = 2000
 
 
@@ -109,11 +111,12 @@ def schedule_policy(path, share=None):
     return act
 
 
-def _map_actions(raw, envs):
-    """TwapRelative mapping of train_ppo.py: a -> fraction of remaining inventory (+ passive share max(0, b))."""
+def _map_actions(raw, envs, M=4.0):
+    """TwapRelative mapping of train_ppo.py: a -> fraction of remaining inventory (+ passive share max(0, b));
+    action range M = 4: m = 1 + 3a for a > 0 (original); M > 4: m = M**a (log-scaled)."""
     raw = np.clip(np.asarray(raw, dtype=float).reshape(len(envs), -1), -1, 1)
     a = raw[:, 0]
-    m = np.where(a < 0, 1 + a, 1 + 3 * a)
+    m = np.where(a < 0, 1 + a, 1 + 3 * a if M <= 4 else np.power(float(M), a))
     left = np.array([e.n_steps - e.k for e in envs], float)
     frac = np.minimum(1.0, m / left)
     if raw.shape[1] > 1:
@@ -121,16 +124,16 @@ def _map_actions(raw, envs):
     return frac
 
 
-def model_policy(model):
+def model_policy(model, M=4.0):
     def act(obs, envs):
-        return _map_actions(model.predict(obs, deterministic=True)[0], envs)
+        return _map_actions(model.predict(obs, deterministic=True)[0], envs, M)
     return act
 
 
-def ensemble_policy(models):
+def ensemble_policy(models, M=4.0):
     """Seed ensemble: the average of the raw actions of all seeds of one agent (one deterministic policy)."""
     def act(obs, envs):
-        return _map_actions(np.mean([m.predict(obs, deterministic=True)[0] for m in models], axis=0), envs)
+        return _map_actions(np.mean([m.predict(obs, deterministic=True)[0] for m in models], axis=0), envs, M)
     return act
 
 
@@ -174,6 +177,8 @@ def main():
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--tag", default="x2_d10_vs_twap")
     ap.add_argument("--split", default="validation", choices=["validation", "test", "train", "test2"])
+    ap.add_argument("--teachers", action="store_true",
+                    help="also run the volatility-adaptive Almgren-Chriss teachers of teacher.py (needs risk_lambda > 0)")
     a = ap.parse_args()
     cfg = ev.load_config()
     try:
@@ -251,14 +256,28 @@ def main():
         results.append(r)
         paths["AC risk-matched"] = p.mean(axis=0)
         print(f"  risk-adjusted shortfall: lambda {lam:g} per bps^2 -> matched Almgren-Chriss urgency u = {u_m:.2f}")
+        if a.teachers:                                 # the teachers of teacher.py, on the same episodes
+            from adaptive_ac import adaptive_policy, SOURCES  # noqa: E402
+            with open(ROOT / "results" / "signal" / f"{a.market}_risk_horizons.json") as f:
+                tm = json.load(f)["train_mean"]
+            sigma2 = cal["sigma_bps_per_sqrt_sec"] ** 2
+            scale = {s_: {int(h): sigma2 / (tm[h]["realised"] if s_ == "oracle" else tm[h][s_]) for h in tm}
+                     for s_ in SOURCES}
+            for src, nm in TEACHERS.items():
+                r, p = run_batched(base_envs, episodes, adaptive_policy(src, lam, eta, sigma2, scale))
+                r["strategy"], r["seed"] = nm, -1
+                results.append(r)
+                paths[nm] = p.mean(axis=0)
+            print("  teachers done")
     print("  benchmarks done")
-    share_paths, models_by_agent, env_by_agent = {}, {}, {}
+    share_paths, models_by_agent, env_by_agent, M_by_agent = {}, {}, {}, {}
     hist_rows = []
     for run in runs:
         c = cfgs[run]
         envs = envs_for(c["env"], c["env"]["use_hawkes"])
         model = PPO.load(run / "final_model", device="cpu")
-        r, p = run_batched(envs, episodes, model_policy(model))
+        M_by_agent[c["agent"]] = float(c.get("action_range", 4.0))
+        r, p = run_batched(envs, episodes, model_policy(model, M_by_agent[c["agent"]]))
         r["strategy"], r["seed"] = c["agent"], c["seed"]
         results.append(r)
         paths.setdefault(c["agent"], []).append(p.mean(axis=0))
@@ -283,7 +302,7 @@ def main():
     # seed-to-seed noise, so agent comparisons on the same episodes measure the inputs rather than the seeds
     for k in list(agents):
         if len(models_by_agent.get(k, [])) > 1:
-            r, p = run_batched(env_by_agent[k], episodes, ensemble_policy(models_by_agent[k]))
+            r, p = run_batched(env_by_agent[k], episodes, ensemble_policy(models_by_agent[k], M_by_agent.get(k, 4.0)))
             r["strategy"], r["seed"] = f"{k} ensemble", -1
             results.append(r)
             paths[f"{k} ensemble"] = p.mean(axis=0)
@@ -307,7 +326,7 @@ def main():
     dayv = wide.index.get_level_values(0).to_numpy()
     tw = wide["TWAP"].to_numpy()
     order = ["TWAP", "AC u=1", "AC u=2", "AC u=4", "dump"] + (["TWAP passive"] if limit else []) + \
-        (["AC risk-matched"] if lam else []) + \
+        (["AC risk-matched"] if lam else []) + [t_ for t_ in TEACHERS.values() if t_ in wide] + \
         [x for k in agents for x in (k, f"{k} ensemble", f"{k} replica") if x in wide]
     comp = {c: ep.groupby(["strategy", "day", "start"])[c].mean().unstack(0).loc[[tuple(e) for e in episodes]]
             for c in ("drift_bps", "execution_bps")}
@@ -334,8 +353,15 @@ def main():
              ("PPO+", "PPO"), ("Hawkes-PPO", "PPO"),
              ("PPO+fc-hawkes", "PPO+fc-plus"), ("PPO+fc-hawkes", "PPO+fc-shuffled"), ("PPO+fc-hawkes", "PPO+fc-base"),
              ("PPO+fc-base", "PPO"), ("PPO+fc-plus", "PPO+fc-base"),
-             ("Hawkes-Risk-PPO", "Risk-PPO"), ("Hawkes-Risk-PPO", "Hawkes-Risk-PPO shuffled"), ("Risk-PPO", "PPO")]
-    PAIRS += [(f"{x} ensemble", f"{y} ensemble") for x, y in PAIRS]
+             ("Hawkes-Risk-PPO", "Risk-PPO"), ("Hawkes-Risk-PPO", "Hawkes-Risk-PPO shuffled"), ("Risk-PPO", "PPO"),
+             ("Student (Hawkes forecast)", "Student (standard forecast)"), ("Student (Hawkes forecast)", "Student (placebo)"),
+             ("Student (standard forecast)", "Student (constant AC)"), ("Student (constant AC)", "PPO"),
+             ("Student (standard forecast)", "PPO")]
+    PAIRS += [(f"Student ({k_})", t_) for k_, t_ in (("constant AC", "Teacher: constant AC"),
+              ("standard forecast", "Teacher: standard forecast"), ("Hawkes forecast", "Teacher: Hawkes forecast"),
+              ("placebo", "Teacher: placebo"))]
+    PAIRS += [("Teacher: Hawkes forecast", "Teacher: standard forecast"), ("Teacher: Hawkes forecast", "Teacher: placebo")]
+    PAIRS += [(f"{x} ensemble", f"{y} ensemble") for x, y in PAIRS if not x.startswith("Teacher")]
     pairs = {}
     for x, y in PAIRS:
         if x in wide and y in wide:
@@ -424,8 +450,16 @@ def main():
         for x, y in PAIRS:
             if x in wo and y in wo:
                 c = compare(wo[x].to_numpy(), wo[y].to_numpy(), dayv)
+                dd = (wo[x] - wo[y]).groupby(level=0).mean()
+                same = int((np.sign(dd) == np.sign(c["diff"])).sum())
+                so_x = ep[ep.strategy == x].groupby("seed")["objective_bps"].mean()
+                so_y = ep[ep.strategy == y].groupby("seed")["objective_bps"].mean()
+                cs = sorted(set(so_x.index) & set(so_y.index))
+                ps = (f", paired over {len(cs)} seeds p {stats.ttest_rel(so_x[cs], so_y[cs]).pvalue:.3f}"
+                      if len(cs) > 1 and min(cs) >= 0 else "")
                 print(f"  {x} minus {y}: {c['diff']:+.4f}, paired t {c['t']:.2f} (p {c['p_t']:.3f}), 95% CI "
-                      f"[{c['ci_lo']:+.4f}, {c['ci_hi']:+.4f}], days resampled [{c['ci_day_lo']:+.4f}, {c['ci_day_hi']:+.4f}]")
+                      f"[{c['ci_lo']:+.4f}, {c['ci_hi']:+.4f}], days resampled [{c['ci_day_lo']:+.4f}, {c['ci_day_hi']:+.4f}]"
+                      f"; same sign on {same} of {len(dd)} days{ps}")
     if hist_rows:
         h = pd.DataFrame(hist_rows)
         print("\nlearning check (validation difference to TWAP during training; 'last' should not be worse than 'first'):")

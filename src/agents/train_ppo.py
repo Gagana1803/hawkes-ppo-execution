@@ -82,7 +82,12 @@ AGENTS = {"base": "PPO", "hawkes": "Hawkes-PPO", "plus": "PPO+", "hawkes2": "Haw
           # version 5: one condensed input each (forecast_features.py), so the learning cost is identical
           "fc_base": "PPO+fc-base", "fc_plus": "PPO+fc-plus", "fc_hawkes": "PPO+fc-hawkes", "fc_shuffled": "PPO+fc-shuffled",
           # one condensed RISK input each (risk_features.py: forecast of the next 60-s move size); use with --risk-lambda
-          "riskbase": "Risk-PPO", "riskhawkes": "Hawkes-Risk-PPO", "riskshuf": "Hawkes-Risk-PPO shuffled"}
+          "riskbase": "Risk-PPO", "riskhawkes": "Hawkes-Risk-PPO", "riskshuf": "Hawkes-Risk-PPO shuffled",
+          # students of a teacher (teacher.py): pretrained to copy a volatility-adaptive Almgren-Chriss schedule;
+          # each sees the volatility forecasts its teacher uses (log, risk_horizons.py + teacher.py --prepare)
+          "stu_const": "Student (constant AC)", "stu_base": "Student (standard forecast)",
+          "stu_hawkes": "Student (Hawkes forecast)", "stu_hshuf": "Student (placebo)"}
+STUDENT_SRC = {"stu_const": None, "stu_base": "base", "stu_hawkes": "hawkes", "stu_hshuf": "hshuf"}
 RISK_AGENTS = {"riskbase": (["risk_base_60"], []), "riskhawkes": (["risk_hawkes_60"], []),
                "riskshuf": (["risk_hawkes_60"], ["risk_hawkes_60"])}
 FC_HORIZON = 60
@@ -96,6 +101,9 @@ def agent_features(agent, market):
         return agent == "hawkes", [], []
     if agent in RISK_AGENTS:
         return False, RISK_AGENTS[agent][0], RISK_AGENTS[agent][1]
+    if agent in STUDENT_SRC:
+        src = STUDENT_SRC[agent]
+        return False, ([f"lrv_{src}_{h}" for h in (10, 60, 300)] if src else []), []
     if agent.startswith("fc_"):
         return False, [f"fc{FC_HORIZON}_{agent[3:]}"], []
     p = ROOT / "results" / "signal" / f"{market}_gate_v2_selected.json"
@@ -112,17 +120,19 @@ EVAL_BATCH = 64
 
 # ------------------------------------------------------------------ action ----
 class TwapRelative(gym.ActionWrapper):
-    """a in [-1, 1] -> fraction of remaining inventory = m / steps_left, m = 1+a (a<0) or 1+3a (a>0)."""
+    """a in [-1, 1] -> fraction of remaining inventory = m / steps_left, m = 1+a (a<0), 1+3a (a>0, action range 4,
+    the default) or M**a (a>0, action range M > 4: up to M times the TWAP rate, log-scaled)."""
 
-    def __init__(self, env):
+    def __init__(self, env, action_range=4.0):
         super().__init__(env)
+        self.M = float(action_range)
         self.two = bool(getattr(env.unwrapped, "limit_orders", False))
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2 if self.two else 1,), dtype=np.float32)
 
     def action(self, a):
         v = np.clip(np.asarray(a, dtype=float).reshape(-1), -1.0, 1.0)
         x = float(v[0])
-        m = 1 + x if x < 0 else 1 + 3 * x
+        m = 1 + x if x < 0 else (1 + 3 * x if self.M <= 4 else self.M ** x)
         u = self.env.unwrapped
         frac = min(1.0, m / (u.n_steps - u.k))
         if self.two:
@@ -169,8 +179,9 @@ def env_mismatch(kw, src):
     return bad
 
 
-def warm_source(a, seed):
-    d = ROOT / "results" / "rl" / a.market / a.warm_start / f"{a.warm_from}_seed{seed}"
+def warm_source(a, seed, agent=None):
+    src_agent = agent if (a.warm_from == "same" and agent) else ("base" if a.warm_from == "same" else a.warm_from)
+    d = ROOT / "results" / "rl" / a.market / a.warm_start / f"{src_agent}_seed{seed}"
     if not (d / "final_model.zip").exists():
         sys.exit(f"warm start: {d / 'final_model.zip'} missing")
     with open(d / "config.json") as f:
@@ -264,7 +275,7 @@ def evaluate_model(model, envs, episodes):
     return run_policy(envs, episodes, lambda O: model.predict(O, deterministic=True)[0])
 
 
-def twap(envs, episodes):
+def twap(envs, episodes):  # noqa: D103  (a = 0 is TWAP for every action range)
     return run_policy(envs, episodes, lambda O: np.zeros((len(O), envs[0].action_space.shape[0]), np.float32))  # a = 0: TWAP
 
 
@@ -318,17 +329,21 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     noise_idx = [j for j, nm in enumerate(tgt_names) if nm not in base_names]
     warm = None
     if a.warm_start:
-        src_dir, src_cfg = warm_source(a, seed)
+        src_dir, src_cfg = warm_source(a, seed, agent)
         bad = env_mismatch(kw, src_cfg["env"])
+        if float(src_cfg.get("action_range", 4.0)) != float(a.action_range):
+            bad.append(f"action_range: {src_cfg.get('action_range', 4.0)} -> {a.action_range}")
         if bad:
             sys.exit(f"warm start: environment settings differ from the source run: {bad}")
         src_names = obs_names(src_cfg["env"])
-        warm = {"from_tag": a.warm_start, "from_agent": a.warm_from, "from_run": str(src_dir.relative_to(ROOT)),
+        warm = {"from_tag": a.warm_start, "from_agent": src_dir.name.rsplit("_seed", 1)[0],
+                "from_run": str(src_dir.relative_to(ROOT)),
                 "new_inputs_start_at_zero": [nm for nm in tgt_names if nm not in src_names]}
     commit, dirty = git_info()
     config = {"agent": AGENTS[agent], "seed": seed, "market": a.market, "tag": a.tag, "size_mult": a.size_mult,
               "timesteps": a.timesteps, "n_envs": a.n_envs, "reward_mode": a.reward,
-              "action": "TWAP-relative, m in [0, 4]" + (" + passive share max(0, b)" if a.limit_orders else ""),
+              "action": f"TWAP-relative, m in [0, {a.action_range:g}]" + (" + passive share max(0, b)" if a.limit_orders else ""),
+              "action_range": a.action_range,
               "ppo": dict(learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochs, gamma=a.gamma,
                           gae_lambda=a.gae, ent_coef=a.ent, clip_range=a.clip, log_std_init=a.log_std_init, net=a.net),
               "env": {k: v for k, v in kw.items() if k != "stats"}, "feature_stats": kw["stats"],
@@ -346,14 +361,15 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
     def make(i):
         def _f():
             e = ExecutionEnv(a.market, list(train_data), data=train_data, seed=seed * 1000 + i, reward_mode=a.reward, **kw)
-            w = TwapRelative(e)
+            w = TwapRelative(e, a.action_range)
             if a.input_noise and noise_idx:
                 w = InputNoise(w, noise_idx, a.input_noise, seed * 1000 + i + 500)
             return Monitor(w)
         return _f
     venv = DummyVecEnv([make(i) for i in range(a.n_envs)])
     venv.seed(seed)
-    eval_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, **kw)) for _ in range(EVAL_BATCH)]
+    eval_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, **kw), a.action_range)
+                 for _ in range(EVAL_BATCH)]
     model = PPO("MlpPolicy", venv, learning_rate=a.lr, n_steps=a.n_steps, batch_size=a.batch, n_epochs=a.epochs,
                 gamma=a.gamma, gae_lambda=a.gae, ent_coef=a.ent, clip_range=a.clip, seed=seed, device="cpu", verbose=0,
                 policy_kwargs=dict(net_arch=list(a.net), log_std_init=a.log_std_init))
@@ -370,7 +386,8 @@ def train_one(a, c, kw_common, episodes, train_data, eval_data, agent, seed, out
         r0, s0 = evaluate_model(model, eval_envs, episodes), evaluate_model(src_model, [TwapRelative(ExecutionEnv(
             a.market, list(eval_data), data=eval_data, **{k: v for k, v in kw_common.items()},
             use_hawkes=bool(src_cfg["env"].get("use_hawkes")), extra_features=src_cfg["env"].get("extra_features") or [],
-            shuffle_features=src_cfg["env"].get("shuffle_features") or [])) for _ in range(EVAL_BATCH)], episodes)
+            shuffle_features=src_cfg["env"].get("shuffle_features") or []), a.action_range) for _ in range(EVAL_BATCH)],
+            episodes)
         gap = float(np.max(np.abs(r0.shortfall_bps.to_numpy() - s0.shortfall_bps.to_numpy())))
         warm["start_diff_vs_twap"], warm["max_gap_to_source_bps"] = paired(r0, twap_df)[0], gap
         print(f"  {name}: warm start from {warm['from_run']} (new inputs at zero: {warm['new_inputs_start_at_zero'] or 'none'}); "
@@ -440,7 +457,11 @@ def main():
                     help="market reacts to our market orders through the fitted Hawkes kernel")
     ap.add_argument("--warm-start", default=None, metavar="TAG",
                     help="start every agent from the final model of --warm-from (same seed) in run TAG")
-    ap.add_argument("--warm-from", default="base", choices=list(AGENTS), help="source agent for --warm-start")
+    ap.add_argument("--warm-from", default="base", choices=list(AGENTS) + ["same"],
+                    help="source agent for --warm-start ('same': each agent from the same agent in the source run)")
+    ap.add_argument("--action-range", type=float, default=4.0,
+                    help="largest multiple of the TWAP rate the agent can sell per step (4 = original linear mapping; "
+                         "larger values use a log-scaled mapping a -> M**a for a > 0)")
     ap.add_argument("--input-noise", type=float, default=0.0,
                     help="sd of Gaussian noise added to the extra inputs during training only (standardised units)")
     ap.add_argument("--quick", action="store_true", help="smoke test: 20k steps, seed 0, 100 eval episodes")
@@ -459,7 +480,8 @@ def main():
     a.seeds = a.seeds if a.seeds is not None else list(cfg.get("seeds", {}).get("values", [0, 1, 2, 3, 4]))
     a.tag = a.tag or (f"x{a.size_mult:g}_d{a.decision}_{a.reward}" + ("_lim" if a.limit_orders else "")
                       + (f"_react{a.reaction}" if a.reaction != "none" else "")
-                      + (f"_risk{a.risk_lambda:g}" if a.risk_lambda else ""))
+                      + (f"_risk{a.risk_lambda:g}" if a.risk_lambda else "")
+                      + (f"_ar{a.action_range:g}" if a.action_range != 4 else ""))
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
 
     train_data = load_days(a.market, c["calibration_days"])
@@ -484,7 +506,7 @@ def main():
     kw_common["stats"] = ExecutionEnv(a.market, list(train_data), data=train_data, use_hawkes=True,
                                       extra_features=extras_all, **kw_common).stats
     if a.warm_start:                                    # scale the source model's inputs exactly as it was trained
-        src_stats = warm_source(a, a.seeds[0])[1]["feature_stats"]
+        src_stats = warm_source(a, a.seeds[0], a.agents[0])[1]["feature_stats"]
         kw_common["stats"].update({k: tuple(v) for k, v in src_stats.items()})
     print(f"{a.market}: train {len(c['calibration_days'])} days, evaluate on {len(episodes)} episodes "
           f"({c['evaluation_label']}); Q = {a.size_mult:g} x {c['median_depth']:.4g}; decision every {a.decision} s "
@@ -499,8 +521,8 @@ def main():
              f"{kw_common['reaction_sizes'][1]:.4g})" if a.reaction != "none" else ""))
     out_root = ROOT / "results" / "rl" / a.market / a.tag
     out_root.mkdir(parents=True, exist_ok=True)
-    tw_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, use_hawkes=True, **kw_common))
-               for _ in range(EVAL_BATCH)]
+    tw_envs = [TwapRelative(ExecutionEnv(a.market, list(eval_data), data=eval_data, use_hawkes=True, **kw_common),
+                            a.action_range) for _ in range(EVAL_BATCH)]
     twap_df = twap(tw_envs, episodes)
     print(f"  TWAP on the same episodes: {twap_df.shortfall_bps.mean():.3f} bps")
     rows = []

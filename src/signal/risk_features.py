@@ -84,7 +84,7 @@ def main():
     sig = ROOT / "data" / "processed" / "signal" / a.market
     env_dir = ROOT / "data" / "processed" / "env" / a.market
     days = {s: [d for d in ev.days(cfg, a.market, (s,), need_book=True) if (sig / f"{d}.csv.gz").exists()]
-            for s in ("train", "validation", "test")}
+            for s in ("train", "validation", "test", "test2")}
     frames = {}
     for s, ds in days.items():
         for d in ds:
@@ -94,6 +94,18 @@ def main():
             f["_y"] = target(f)
             frames[d] = (s, f)
     A = pd.concat([f for s, f in frames.values() if s == "train"], ignore_index=True)
+    def fit_quality(D):
+        y = D["_y"].to_numpy(float)
+        ok = np.isfinite(y)
+        e0, e1 = y[ok] - mb.predict(D)[ok], y[ok] - mh.predict(D)[ok]
+        sst = np.sum((y[ok] - A["_y"].mean()) ** 2)
+        dl = e0 ** 2 - e1 ** 2
+        se = np.sqrt(nw_tstat(dl, H) / len(dl))
+        return {"seconds": int(ok.sum()), "R2_base_%": 100 * (1 - np.sum(e0 ** 2) / sst),
+                "R2_hawkes_%": 100 * (1 - np.sum(e1 ** 2) / sst), "R2_gain_pts": 100 * (np.sum(e0 ** 2) - np.sum(e1 ** 2)) / sst,
+                "DM_t_hawkes_vs_base": float(dl.mean() / se) if se > 0 else None,
+                "corr_between_forecasts": float(np.corrcoef(mb.predict(D)[ok], mh.predict(D)[ok])[0, 1])}
+
     B = [f for s, f in frames.values() if s == "validation"]
     B = pd.concat(B, ignore_index=True) if B else None
     base = [c for c in BASE if c in A]
@@ -113,6 +125,9 @@ def main():
                        "R2_gain_pts": 100 * (np.sum(e0 ** 2) - np.sum(e1 ** 2)) / sst,
                        "DM_t_hawkes_vs_base": float(dl.mean() / se) if se > 0 else None,
                        "corr_between_forecasts": float(np.corrcoef(mb.predict(B)[ok], mh.predict(B)[ok])[0, 1])})
+    C = [f for s, f in frames.values() if s == "test2"]
+    if C:                                              # TEST_PLAN_2.md, H8 (models fitted on training days only)
+        report["test2"] = dict(fit_quality(pd.concat(C, ignore_index=True)), days=days["test2"])
     report["coef_base"] = dict(zip(["const"] + base, map(float, mb.beta)))
     report["coef_hawkes"] = dict(zip(["const"] + hawk, map(float, mh.beta)))
     n_env = 0
@@ -145,6 +160,10 @@ def main():
         print(f"validation days ({len(B):,} s): R2 base {report['R2_base_%']:.2f}%, with Hawkes {report['R2_hawkes_%']:.2f}% "
               f"(gain {report['R2_gain_pts']:+.2f} pts, DM t {report['DM_t_hawkes_vs_base']:.2f}); "
               f"correlation of the two forecasts {report['corr_between_forecasts']:.3f}")
+    if C:
+        q = report["test2"]
+        print(f"FRESH DAYS (TEST_PLAN_2 H8, {len(days['test2'])} days, {q['seconds']:,} s): R2 base {q['R2_base_%']:.2f}%, "
+              f"with Hawkes {q['R2_hawkes_%']:.2f}% (gain {q['R2_gain_pts']:+.2f} pts, DM t {q['DM_t_hawkes_vs_base']:.2f})")
     print(f"columns risk_base_60, risk_hawkes_60 written to {len(frames)} signal files and {n_env} environment files")
 
 

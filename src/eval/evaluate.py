@@ -21,6 +21,7 @@ Reported (implementation shortfall, bps of the arrival mid; lower is better):
 --split validation   the evaluation episodes of benchmarks.py (validation days; BTC pseudo-validation).
                      Use this while developing. Test days stay untouched.
 --split test         the held-out test days (Phase 7 proper; needs the test days prepared first).
+--split test2        the fresh days of TEST_PLAN_2.md (27 Oct - 2 Nov).
 --split train        the training days (in-sample). Only for the overfitting check: an agent that is better
                      than another on training days but worse on validation days has overfitted.
 
@@ -172,7 +173,7 @@ def main():
     ap = argparse.ArgumentParser(description="Evaluate all strategies on the same episodes (tasks 7.1, 7.2)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--tag", default="x2_d10_vs_twap")
-    ap.add_argument("--split", default="validation", choices=["validation", "test", "train"])
+    ap.add_argument("--split", default="validation", choices=["validation", "test", "train", "test2"])
     a = ap.parse_args()
     cfg = ev.load_config()
     try:
@@ -343,6 +344,14 @@ def main():
             sy = ep[ep.strategy == y].groupby("seed")["shortfall_bps"].mean()
             c["welch_t_over_seeds"], c["welch_p_over_seeds"] = stats.ttest_ind(sx, sy, equal_var=False) \
                 if len(sx) > 1 and len(sy) > 1 else (np.nan, np.nan)
+            common = sorted(set(sx.index) & set(sy.index))     # paired over seeds (warm start: seed k of every
+            c["paired_seeds"] = len(common)                    # agent starts from the same PPO model)
+            c["paired_t_over_seeds"], c["paired_p_over_seeds"] = stats.ttest_rel(sx[common], sy[common]) \
+                if len(common) > 1 else (np.nan, np.nan)
+            dd = (wide[x] - wide[y]).groupby(level=0).mean()
+            c["days"], c["days_same_sign"] = len(dd), int((np.sign(dd) == np.sign(c["diff"])).sum())
+            lims = np.array([c["ci_lo"], c["ci_hi"], c["ci_day_lo"], c["ci_day_hi"]], float)
+            c["equivalent_within_0.03"] = bool(np.all(np.isfinite(lims)) and np.max(np.abs(lims)) < 0.03)
             pairs[f"{x} minus {y}"] = c
     by_day = (wide.sub(wide["TWAP"], axis=0).groupby(level=0).mean()
               [[s for s in order if s != "TWAP"]].round(4))
@@ -385,7 +394,10 @@ def main():
         for name, hv in pairs.items():
             print(f"  {name}: {hv['diff']:+.4f} bps, paired t {hv['t']:.2f} (p {hv['p_t']:.3f}), Wilcoxon p "
                   f"{hv['p_wilcoxon']:.3f}, 95% CI [{hv['ci_lo']:+.4f}, {hv['ci_hi']:+.4f}], days resampled "
-                  f"[{hv['ci_day_lo']:+.4f}, {hv['ci_day_hi']:+.4f}]; over seeds Welch p {hv['welch_p_over_seeds']:.3f}")
+                  f"[{hv['ci_day_lo']:+.4f}, {hv['ci_day_hi']:+.4f}]; over seeds Welch p {hv['welch_p_over_seeds']:.3f}"
+                  + (f", paired over {hv['paired_seeds']} seeds p {hv['paired_p_over_seeds']:.3f}" if hv['paired_seeds'] > 1 else "")
+                  + f"; same sign on {hv['days_same_sign']} of {hv['days']} days"
+                  + ("; equivalent within +/-0.03" if hv['equivalent_within_0.03'] else ""))
         pd.DataFrame(pairs).T.to_csv(out / f"{stem}_agent_comparisons.csv")
     print("\nby day (difference to TWAP, bps):")
     print(by_day.to_string())

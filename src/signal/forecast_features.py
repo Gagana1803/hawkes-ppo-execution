@@ -36,6 +36,21 @@ import events as ev  # noqa: E402
 from execution_env import feature_names  # noqa: E402
 
 ROOT = ev.ROOT
+
+
+def safe_replace(src, dst, tries=30):
+    """os.replace that waits while Windows (e.g. a virus scanner looking at the new file) still holds it."""
+    import gc
+    import time as _time
+    for k in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if k == tries - 1:
+                raise
+            gc.collect()
+            _time.sleep(1.0)
 PLUS_POOL = ["ofi_60", "tfi_60", "rv_60", "n_60", "rv_10", "n_10"]
 
 
@@ -119,7 +134,7 @@ def main():
             arr[f"fc{H}_{name}"] = (design(arr2, cols, st) @ beta / sd).astype(np.float32)
         tmp = f.with_name(f.stem + "_tmp.npz")          # write to a temporary file, then replace
         np.savez_compressed(tmp, **arr)
-        os.replace(tmp, f)
+        safe_replace(tmp, f)
         print(f"  {f.stem}: forecast columns written")
     out = ROOT / "results" / "signal"
     out.mkdir(parents=True, exist_ok=True)

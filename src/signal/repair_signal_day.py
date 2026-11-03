@@ -17,6 +17,7 @@ Run from the project folder:
     python src\signal\repair_signal_day.py --market binance --day 2026-10-12   (rebuild one day)
 """
 import argparse
+import gzip
 import io
 import json
 import os
@@ -35,6 +36,21 @@ from hawkes_signal import HawkesModel, day_features  # noqa: E402
 from hawkes_features_v2 import day_v2  # noqa: E402
 
 ROOT = ev.ROOT
+
+
+def safe_replace(src, dst, tries=30):
+    """os.replace that waits while Windows (e.g. a virus scanner looking at the new file) still holds it."""
+    import gc
+    import time as _time
+    for k in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if k == tries - 1:
+                raise
+            gc.collect()
+            _time.sleep(1.0)
 
 
 def roundtrip(f):
@@ -106,9 +122,11 @@ def main():
     out = ROOT / "data" / "processed" / "signal" / m / f"{d}.csv.gz"
     tmp = out.with_name(out.name + ".tmp")
     f.to_csv(tmp, index=False, compression="gzip", float_format="%.10g")
-    if len(pd.read_csv(tmp, usecols=[0], compression="gzip")) != len(f):        # the new file reads back completely
+    with gzip.open(tmp, "rt") as fh:                       # the new file reads back completely
+        n_rows = sum(1 for _ in fh) - 1
+    if n_rows != len(f):
         sys.exit("the new file did not read back completely - old file kept")
-    os.replace(tmp, out)                                   # atomic: the old file is replaced only when complete
+    safe_replace(tmp, out)                                 # atomic: the old file is replaced only when complete
     print(f"written {out}")
 
 

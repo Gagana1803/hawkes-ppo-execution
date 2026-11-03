@@ -36,6 +36,21 @@ import events as ev  # noqa: E402
 from hawkes_signal import nw_tstat  # noqa: E402
 
 ROOT = ev.ROOT
+
+
+def safe_replace(src, dst, tries=30):
+    """os.replace that waits while Windows (e.g. a virus scanner looking at the new file) still holds it."""
+    import gc
+    import time as _time
+    for k in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if k == tries - 1:
+                raise
+            gc.collect()
+            _time.sleep(1.0)
 BASE = ["tfi_1", "tfi_10", "tfi_60", "ofi_1", "ofi_10", "ofi_60", "qimb", "ret_1", "ret_10", "spread_bps",
         "n_10", "n_60", "rv_10", "rv_60"]
 HAWKES = ["hawkes_net_1", "hawkes_net_10", "hawkes_imb", "hk_eta_buy", "hk_eta_sell", "hk_pend_buy", "hk_pend_sell",
@@ -137,7 +152,7 @@ def main():
         f["risk_hawkes_60"] = mh.predict(f).astype(np.float32)
         tmp = sig / f"{d}.csv.gz.tmp"                      # write to a temporary file, then replace: an
         f.to_csv(tmp, index=False, compression="gzip", float_format="%.10g")  # interruption never damages a file
-        os.replace(tmp, sig / f"{d}.csv.gz")
+        safe_replace(tmp, sig / f"{d}.csv.gz")
         p = env_dir / f"{d}.npz"
         if p.exists():
             z = dict(np.load(p))
@@ -148,7 +163,7 @@ def main():
             z["risk_hawkes_60"] = f["risk_hawkes_60"].to_numpy(np.float32)
             tmpz = p.with_name(p.stem + "_tmp.npz")
             np.savez_compressed(tmpz, **z)
-            os.replace(tmpz, p)
+            safe_replace(tmpz, p)
             n_env += 1
     out = ROOT / "results" / "signal"
     out.mkdir(parents=True, exist_ok=True)

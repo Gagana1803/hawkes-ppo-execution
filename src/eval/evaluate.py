@@ -356,7 +356,7 @@ def main():
              ("Hawkes-Risk-PPO", "Risk-PPO"), ("Hawkes-Risk-PPO", "Hawkes-Risk-PPO shuffled"), ("Risk-PPO", "PPO"),
              ("Student (Hawkes forecast)", "Student (standard forecast)"), ("Student (Hawkes forecast)", "Student (placebo)"),
              ("Student (standard forecast)", "Student (constant AC)"), ("Student (constant AC)", "PPO"),
-             ("Student (standard forecast)", "PPO")]
+             ("Student (standard forecast)", "PPO"), ("Student (Hawkes forecast)", "PPO")]
     PAIRS += [(f"Student ({k_})", t_) for k_, t_ in (("constant AC", "Teacher: constant AC"),
               ("standard forecast", "Teacher: standard forecast"), ("Hawkes forecast", "Teacher: Hawkes forecast"),
               ("placebo", "Teacher: placebo"))]
@@ -457,6 +457,11 @@ def main():
                 cs = sorted(set(so_x.index) & set(so_y.index))
                 ps = (f", paired over {len(cs)} seeds p {stats.ttest_rel(so_x[cs], so_y[cs]).pvalue:.3f}"
                       if len(cs) > 1 and min(cs) >= 0 else "")
+                if len(so_x) > 1 and len(so_y) > 1 and min(so_x.index) >= 0 and min(so_y.index) >= 0:
+                    ps += f", Welch over seeds p {stats.ttest_ind(so_x, so_y, equal_var=False).pvalue:.3f}"
+                lims = [c["ci_lo"], c["ci_hi"], c["ci_day_lo"], c["ci_day_hi"]]
+                if np.all(np.isfinite(lims)) and min(lims) > -0.03 and max(lims) < 0.03:
+                    ps += "; equivalent within +/-0.03"
                 print(f"  {x} minus {y}: {c['diff']:+.4f}, paired t {c['t']:.2f} (p {c['p_t']:.3f}), 95% CI "
                       f"[{c['ci_lo']:+.4f}, {c['ci_hi']:+.4f}], days resampled [{c['ci_day_lo']:+.4f}, {c['ci_day_hi']:+.4f}]"
                       f"; same sign on {same} of {len(dd)} days{ps}")

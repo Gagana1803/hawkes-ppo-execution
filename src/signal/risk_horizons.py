@@ -133,7 +133,7 @@ def main():
     cfg = ev.load_config(a.config)
     sig = ROOT / "data" / "processed" / "signal" / a.market
     env_dir = ROOT / "data" / "processed" / "env" / a.market
-    sets = {s: ev.days(cfg, a.market, (s,), need_book=True) for s in ("train", "validation", "test", "test2")}
+    sets = {s: ev.days(cfg, a.market, (s,), need_book=True) for s in ("train", "validation", "test", "test2", "test3")}
     frames = {}
     for s, ds in sets.items():
         for d in ds:
@@ -152,8 +152,11 @@ def main():
     val = [d for d, (s, _) in frames.items() if s == "validation"]
     A = pd.concat([frames[d][1] for d in train], ignore_index=True)
     V = pd.concat([frames[d][1] for d in val], ignore_index=True) if val else None
+    t3 = [d for d, (s, _) in frames.items() if s == "test3"]
+    T3 = pd.concat([frames[d][1] for d in t3], ignore_index=True) if t3 else None
     report = {"market": a.market, "train_days": train, "validation_days": val, "horizons": list(HORIZONS),
-              "base_inputs": base, "hawkes_inputs": hawk, "train_mean": {}, "fit": {}}
+              "base_inputs": base, "hawkes_inputs": hawk, "train_mean": {}, "fit": {},
+              "test3_days": t3, "fit_test3": {}}
     models = {}
     print(f"{a.market}: fitted on {len(train)} training days ({len(A):,} s), scored on {len(val)} validation days")
     for h in HORIZONS:
@@ -190,6 +193,26 @@ def main():
                   f"{fit['R2_hshuf_%']:.2f}%;  QLIKE base {fit['QLIKE_base']:.4f} -> Hawkes {fit['QLIKE_hawkes']:.4f} "
                   f"({fit['QLIKE_gain_%']:+.1f}%, DM t {tq:.2f});  squared-error DM t {tse:.2f};  "
                   f"corr(log forecasts) {fit['corr_log_base_hawkes']:.3f}")
+        if T3 is not None:                            # TEST_PLAN_3.md H7: the same scores on the third test's days
+            yT = np.concatenate([realised(frames[d][1], h) for d in t3])
+            fb, fh = mb.predict(T3), mh.predict(T3)
+            fs = np.concatenate([mh.predict(shuffled(frames[d][1], hk_only, d)) for d in t3])
+            ok = np.isfinite(yT)
+            y, fb, fh, fs = yT[ok], fb[ok], fh[ok], fs[ok]
+            sst = np.sum((y - np.nanmean(yA)) ** 2)
+            r2 = lambda f: 100 * (1 - np.sum((y - f) ** 2) / sst)
+            qb, qh, qs = qlike(y, fb), qlike(y, fh), qlike(y, fs)
+            dq, ds = qb - qh, (y - fb) ** 2 - (y - fh) ** 2
+            tq = dq.mean() / np.sqrt(nw_tstat(dq, h) / len(dq))
+            tse = ds.mean() / np.sqrt(nw_tstat(ds, h) / len(ds))
+            fit3 = {"R2_base_%": r2(fb), "R2_hawkes_%": r2(fh), "R2_hshuf_%": r2(fs),
+                    "QLIKE_base": float(qb.mean()), "QLIKE_hawkes": float(qh.mean()), "QLIKE_hshuf": float(qs.mean()),
+                    "QLIKE_gain_%": float(100 * (qb.mean() - qh.mean()) / qb.mean()),
+                    "DM_t_QLIKE_hawkes_vs_base": float(tq), "DM_t_sqerr_hawkes_vs_base": float(tse)}
+            report["fit_test3"][str(h)] = fit3
+            print(f"  TEST_PLAN_3 H7, {h:>3d} s, third test's days: QLIKE base {fit3['QLIKE_base']:.4f} -> Hawkes "
+                  f"{fit3['QLIKE_hawkes']:.4f} ({fit3['QLIKE_gain_%']:+.1f}%, DM t {tq:.2f}); R2 base "
+                  f"{fit3['R2_base_%']:.2f}% / Hawkes {fit3['R2_hawkes_%']:.2f}%; squared-error DM t {tse:.2f}")
     n = 0
     for d, (s, f) in frames.items():
         p = env_dir / f"{d}.npz"

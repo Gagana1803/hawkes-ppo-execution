@@ -89,7 +89,7 @@ def main():
     ap = argparse.ArgumentParser(description="Volatility-adaptive Almgren-Chriss (step 2 of the risk work)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--config", default=None)
-    ap.add_argument("--split", default="validation", choices=["validation", "test2"])
+    ap.add_argument("--split", default="validation", choices=["validation", "test2", "test3"])
     ap.add_argument("--lambdas", type=float, nargs="*", default=[0.005, 0.02, 0.05])
     ap.add_argument("--size-mult", type=float, default=2.0)
     a = ap.parse_args()
@@ -103,8 +103,8 @@ def main():
         episodes = list(pd.read_csv(ROOT / "results" / "benchmarks" / f"{a.market}_eval_episodes.csv")
                         .itertuples(index=False, name=None))
     else:
-        days = ev.days(cfg, a.market, ("test2",), need_book=True)
-        episodes = list(pd.read_csv(ROOT / "results" / "benchmarks" / f"{a.market}_test2_episodes.csv")
+        days = ev.days(cfg, a.market, (a.split,), need_book=True)   # episodes written by evaluate.py --split <split>
+        episodes = list(pd.read_csv(ROOT / "results" / "benchmarks" / f"{a.market}_{a.split}_episodes.csv")
                         .itertuples(index=False, name=None))
     folder = ROOT / "data" / "processed" / "env" / a.market
     data = {d: dict(np.load(folder / f"{d}.npz")) for d in days}

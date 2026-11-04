@@ -99,7 +99,7 @@ def main():
     sig = ROOT / "data" / "processed" / "signal" / a.market
     env_dir = ROOT / "data" / "processed" / "env" / a.market
     days = {s: [d for d in ev.days(cfg, a.market, (s,), need_book=True) if (sig / f"{d}.csv.gz").exists()]
-            for s in ("train", "validation", "test", "test2")}
+            for s in ("train", "validation", "test", "test2", "test3")}
     frames = {}
     for s, ds in days.items():
         for d in ds:
@@ -143,6 +143,9 @@ def main():
     C = [f for s, f in frames.values() if s == "test2"]
     if C:                                              # TEST_PLAN_2.md, H8 (models fitted on training days only)
         report["test2"] = dict(fit_quality(pd.concat(C, ignore_index=True)), days=days["test2"])
+    C3 = [f for s, f in frames.values() if s == "test3"]
+    if C3:                                             # third test's days: not a hypothesis of TEST_PLAN_3 (exploratory)
+        report["test3"] = dict(fit_quality(pd.concat(C3, ignore_index=True)), days=days["test3"])
     report["coef_base"] = dict(zip(["const"] + base, map(float, mb.beta)))
     report["coef_hawkes"] = dict(zip(["const"] + hawk, map(float, mh.beta)))
     n_env = 0
@@ -178,6 +181,10 @@ def main():
     if C:
         q = report["test2"]
         print(f"FRESH DAYS (TEST_PLAN_2 H8, {len(days['test2'])} days, {q['seconds']:,} s): R2 base {q['R2_base_%']:.2f}%, "
+              f"with Hawkes {q['R2_hawkes_%']:.2f}% (gain {q['R2_gain_pts']:+.2f} pts, DM t {q['DM_t_hawkes_vs_base']:.2f})")
+    if C3:
+        q = report["test3"]
+        print(f"third test's days (exploratory, {len(days['test3'])} days, {q['seconds']:,} s): R2 base {q['R2_base_%']:.2f}%, "
               f"with Hawkes {q['R2_hawkes_%']:.2f}% (gain {q['R2_gain_pts']:+.2f} pts, DM t {q['DM_t_hawkes_vs_base']:.2f})")
     print(f"columns risk_base_60, risk_hawkes_60 written to {len(frames)} signal files and {n_env} environment files")
 

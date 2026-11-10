@@ -1,0 +1,127 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261110105212
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test3.ps1 -Server ubuntu@51.20.6.97
+Process ID: 19916
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== third test, days 2026-11-03 to 2026-11-08, started 11/10/2026 10:52:12
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (10:52:14)
+days: 2026-11-03, 2026-11-04, 2026-11-05, 2026-11-06, 2026-11-07, 2026-11-08
+downloading depth10/BTCUSDT_depth10_2026-11-03.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-03.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-03.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-04.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-04.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-04.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-05.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-05.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-05.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-06.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-06.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-06.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-07.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-07.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-07.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-08.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-08.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-08.zip ...
+
+================ summary ================
+2026-11-03 depth10 : ok (22.1 MB, checksum verified)
+2026-11-03 diffdepth : ok (118.1 MB, checksum verified)
+2026-11-03 aggTrades : ok (10.4 MB, checksum verified)
+2026-11-04 depth10 : ok (27.1 MB, checksum verified)
+2026-11-04 diffdepth : ok (167.1 MB, checksum verified)
+2026-11-04 aggTrades : ok (17 MB, checksum verified)
+2026-11-05 depth10 : ok (28.6 MB, checksum verified)
+2026-11-05 diffdepth : ok (184.1 MB, checksum verified)
+2026-11-05 aggTrades : ok (18.9 MB, checksum verified)
+2026-11-06 depth10 : ok (26.4 MB, checksum verified)
+2026-11-06 diffdepth : ok (153.4 MB, checksum verified)
+2026-11-06 aggTrades : ok (13.9 MB, checksum verified)
+2026-11-07 depth10 : ok (15.1 MB, checksum verified)
+2026-11-07 diffdepth : ok (50.2 MB, checksum verified)
+2026-11-07 aggTrades : ok (4.3 MB, checksum verified)
+2026-11-08 depth10 : ok (17.2 MB, checksum verified)
+2026-11-08 diffdepth : ok (73.8 MB, checksum verified)
+2026-11-08 aggTrades : ok (7 MB, checksum verified)
+
+ALL FILES DOWNLOADED AND VERIFIED
+
+==== 2/4 events and order-book checks (binance_events.py)  (10:54:46)
+
+
+==== 2/4 deep order book (binance_deep_book.py)  (10:59:48)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-03 (repair_signal_day.py)  (11:17:39)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-04 (repair_signal_day.py)  (11:18:25)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-05 (repair_signal_day.py)  (11:19:04)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-06 (repair_signal_day.py)  (11:19:46)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-07 (repair_signal_day.py)  (11:20:22)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-08 (repair_signal_day.py)  (11:20:54)
+
+
+==== 2/4 environment files (build_env_data.py --sets test3)  (11:21:27)
+
+
+==== 2/4 risk features (risk_features.py)  (11:24:17)
+
+
+==== 2/4 forecast features (forecast_features.py)  (11:36:57)
+
+
+==== 2/4 volatility forecasts 10/60/300 s (risk_horizons.py) - TEST_PLAN_3 H7 lines  (11:39:52)
+
+
+==== 2/4 student inputs (teacher.py --prepare)  (11:44:25)
+
+
+==== 3/4 H9a/H9b: warm-started agents (evaluate.py v6_warm; also writes the episode list)  (11:47:54)
+
+
+==== 3/4 H1-H6: volatility-adaptive Almgren-Chriss (adaptive_ac.py)  (12:01:55)
+
+
+==== 3/4 S1-S6: teacher and students (evaluate.py v7_teacher --teachers)  (12:04:31)
+
+
+==== 3/4 F1-F6: limit-order fills (fill_analysis.py)  (12:12:49)
+
+
+==== 3/4 H8: reversal at 10 and 30 s (reversal_analysis.py)  (12:22:32)
+
+
+==== 4/4 done  (12:23:33)
+ALL STEPS FINISHED (91 min)
+Send me results\test3_run_log.txt
+**********************
+Windows PowerShell transcript end
+End time: 20261110122333
+**********************

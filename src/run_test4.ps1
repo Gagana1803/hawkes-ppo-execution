@@ -73,6 +73,9 @@ Need "forecast_features.py"
 Step "2/4 volatility forecasts 10/60/300 s (risk_horizons.py)"
 python src\signal\risk_horizons.py --market binance
 Need "risk_horizons.py"
+Step "2/4 student inputs (teacher.py --prepare)"
+python src\agents\teacher.py --market binance --prepare
+Need "teacher.py --prepare"
 
 # ---------------------------------------------------------------- 3. episodes and pre-registered statistics
 Step "3/4 episode list of the test4 days (evaluate.py v6_warm --split test4)"
@@ -84,6 +87,9 @@ Need "adaptive_ac.py"
 Step "3/4 T1 (primary) and T5: permutation test, 200 placebos (placebo_permutation.py --splits test4)"
 python src\eval\placebo_permutation.py --splits test4 --shuffles 200
 Need "placebo_permutation.py"
+Step "3/4 T5 (addendum): teacher and students (evaluate.py v7_teacher --teachers --split test4)"
+python src\eval\evaluate.py --market binance --tag v7_teacher --teachers --split test4
+Need "evaluate.py v7_teacher"
 
 # ---------------------------------------------------------------- 4. summary
 Step "4/4 done"

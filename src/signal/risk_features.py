@@ -99,7 +99,7 @@ def main():
     sig = ROOT / "data" / "processed" / "signal" / a.market
     env_dir = ROOT / "data" / "processed" / "env" / a.market
     days = {s: [d for d in ev.days(cfg, a.market, (s,), need_book=True) if (sig / f"{d}.csv.gz").exists()]
-            for s in ("train", "validation", "test", "test2", "test3")}
+            for s in ("train", "validation", "test", "test2", "test3", "test4")}
     frames = {}
     for s, ds in days.items():
         for d in ds:

@@ -23,6 +23,7 @@ Reported (implementation shortfall, bps of the arrival mid; lower is better):
 --split test         the held-out test days (Phase 7 proper; needs the test days prepared first).
 --split test2        the fresh days of TEST_PLAN_2.md (27 Oct - 2 Nov).
 --split test3        the fresh days of TEST_PLAN_3.md and its addenda (3 - 8 Nov).
+--split test4        the fresh days of TEST_PLAN_4.md (9 Nov - 6 Dec).
 --split train        the training days (in-sample). Only for the overfitting check: an agent that is better
                      than another on training days but worse on validation days has overfitted.
 
@@ -177,7 +178,7 @@ def main():
     ap = argparse.ArgumentParser(description="Evaluate all strategies on the same episodes (tasks 7.1, 7.2)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--tag", default="x2_d10_vs_twap")
-    ap.add_argument("--split", default="validation", choices=["validation", "test", "train", "test2", "test3"])
+    ap.add_argument("--split", default="validation", choices=["validation", "test", "train", "test2", "test3", "test4"])
     ap.add_argument("--teachers", action="store_true",
                     help="also run the volatility-adaptive Almgren-Chriss teachers of teacher.py (needs risk_lambda > 0)")
     a = ap.parse_args()

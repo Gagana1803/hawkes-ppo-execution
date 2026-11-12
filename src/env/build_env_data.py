@@ -141,7 +141,7 @@ def main():
     ap = argparse.ArgumentParser(description="1-second book + features for the execution environment (task 1.3)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--config", default=None)
-    ap.add_argument("--sets", nargs="*", default=["train", "validation"], choices=["train", "validation", "test", "test2", "test3"])
+    ap.add_argument("--sets", nargs="*", default=["train", "validation"], choices=["train", "validation", "test", "test2", "test3", "test4"])
     a = ap.parse_args()
     cfg = ev.load_config(a.config)
     days = ev.days(cfg, a.market, sets=tuple(a.sets), need_book=True)

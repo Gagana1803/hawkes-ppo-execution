@@ -89,7 +89,7 @@ def main():
     ap = argparse.ArgumentParser(description="Volatility-adaptive Almgren-Chriss (step 2 of the risk work)")
     ap.add_argument("--market", required=True, choices=["iex", "binance"])
     ap.add_argument("--config", default=None)
-    ap.add_argument("--split", default="validation", choices=["validation", "test2", "test3"])
+    ap.add_argument("--split", default="validation", choices=["validation", "test2", "test3", "test4"])
     ap.add_argument("--lambdas", type=float, nargs="*", default=[0.005, 0.02, 0.05])
     ap.add_argument("--size-mult", type=float, default=2.0)
     a = ap.parse_args()

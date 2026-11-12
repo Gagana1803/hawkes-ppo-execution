@@ -31,6 +31,7 @@ validation = ["2026-10-20", "2026-10-22"]
 test = ["2026-10-23", "2026-10-26"]
 test2 = ["2026-10-27", "2026-11-02"]   # fresh days of TEST_PLAN_2.md (committed c8cc263)
 test3 = ["2026-11-03", "2026-11-08"]   # fresh days of TEST_PLAN_3.md (c62f1db) and its addenda
+test4 = ["2026-11-09", "2026-12-06"]   # fresh days of TEST_PLAN_4.md (permutation test of the Hawkes forecast)
 
 [seeds]
 values = [0, 1, 2, 3, 4]

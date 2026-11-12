@@ -133,7 +133,7 @@ def main():
     cfg = ev.load_config(a.config)
     sig = ROOT / "data" / "processed" / "signal" / a.market
     env_dir = ROOT / "data" / "processed" / "env" / a.market
-    sets = {s: ev.days(cfg, a.market, (s,), need_book=True) for s in ("train", "validation", "test", "test2", "test3")}
+    sets = {s: ev.days(cfg, a.market, (s,), need_book=True) for s in ("train", "validation", "test", "test2", "test3", "test4")}
     frames = {}
     for s, ds in sets.items():
         for d in ds:

@@ -13,8 +13,14 @@
 runs/
 logs/
 *.pt
-*.zip
 models/
+
+# keys and credentials - never commit
+*.pem
+*.key
+.env
+.env.*
+secrets*
 
 # python / editors
 __pycache__/

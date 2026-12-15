@@ -4,8 +4,8 @@
 # Nothing is refitted or retrained: every model was frozen before these days were downloaded.
 #
 # Run from the project folder (only after TEST_PLAN_4.md is committed):
-#   interim look:  powershell -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
-#   final test:    powershell -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-12 -To 2026-12-06 -Final
+#   interim look:  powershell -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@<server-ip> -From 2026-11-09 -To 2026-11-11
+#   final test:    powershell -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@<server-ip> -From 2026-11-12 -To 2026-12-06 -Final
 # (-SkipFetch if the download already finished in an earlier run.) The final run downloads the remaining days and
 # scores ALL test4 days that are processed (9 Nov - 6 Dec).
 # Everything printed is also written to results\test4_run_log.txt. Processing stops at the first error.

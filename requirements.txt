@@ -1,3 +1,4 @@
+# Python 3.11+ (config.toml is read with the standard-library tomllib)
 numpy
 pandas
 pyarrow
@@ -8,3 +9,4 @@ gymnasium
 stable-baselines3
 torch
 tensorboard
+pytest

@@ -5,9 +5,9 @@
 #
 # Run from the project folder, on or after 9 November (after about 12:00 IST, when Binance has published the
 # trades of 8 November and the server's 00:30 UTC job has compressed and checksummed the order book):
-#   powershell -ExecutionPolicy Bypass -File src\run_test3.ps1 -Server ubuntu@51.20.6.97
+#   powershell -ExecutionPolicy Bypass -File src\run_test3.ps1 -Server ubuntu@<server-ip>
 # If the download already finished in an earlier run:
-#   powershell -ExecutionPolicy Bypass -File src\run_test3.ps1 -Server ubuntu@51.20.6.97 -SkipFetch
+#   powershell -ExecutionPolicy Bypass -File src\run_test3.ps1 -Server ubuntu@<server-ip> -SkipFetch
 # Everything printed is also written to results\test3_run_log.txt. Processing stops at the first error;
 # a failed test is reported and the remaining tests still run.
 param(

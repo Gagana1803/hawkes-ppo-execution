@@ -1,0 +1,116 @@
+EXPLORATORY decomposition of the Hawkes volatility forecast (not pre-registered).
+models refitted on 13 training days (86 s); 29 Hawkes columns in the design; level factors at 60 s: base 1.28, hawkes 1.23, off 2.12, dayavg 1.89, runavg 1.86, within 1.39
+
+validation: 427 episodes on 3 days; largest relative difference to the stored forecasts (base, Hawkes, placebo) 6.0e-08
+  base done (1/26, 102 s)
+  hawkes done (2/26, 104 s)
+  off done (3/26, 107 s)
+  dayavg done (4/26, 109 s)
+  runavg done (5/26, 111 s)
+  within done (6/26, 113 s)
+  shuf0 done (7/26, 114 s)
+  shuf1 done (8/26, 116 s)
+  shuf2 done (9/26, 119 s)
+  shuf3 done (10/26, 121 s)
+  shuf4 done (11/26, 123 s)
+  shuf5 done (12/26, 125 s)
+  shuf6 done (13/26, 127 s)
+  shuf7 done (14/26, 129 s)
+  shuf8 done (15/26, 131 s)
+  shuf9 done (16/26, 132 s)
+  shuf10 done (17/26, 135 s)
+  shuf11 done (18/26, 137 s)
+  shuf12 done (19/26, 139 s)
+  shuf13 done (20/26, 141 s)
+  shuf14 done (21/26, 142 s)
+  shuf15 done (22/26, 144 s)
+  shuf16 done (23/26, 146 s)
+  shuf17 done (24/26, 148 s)
+  shuf18 done (25/26, 150 s)
+  shuf19 done (26/26, 152 s)
+
+test2: 993 episodes on 7 days; largest relative difference to the stored forecasts (base, Hawkes, placebo) 6.0e-08
+  base done (1/26, 189 s)
+  hawkes done (2/26, 193 s)
+  off done (3/26, 198 s)
+  dayavg done (4/26, 202 s)
+  runavg done (5/26, 206 s)
+  within done (6/26, 211 s)
+  shuf0 done (7/26, 215 s)
+  shuf1 done (8/26, 219 s)
+  shuf2 done (9/26, 224 s)
+  shuf3 done (10/26, 228 s)
+  shuf4 done (11/26, 233 s)
+  shuf5 done (12/26, 237 s)
+  shuf6 done (13/26, 242 s)
+  shuf7 done (14/26, 246 s)
+  shuf8 done (15/26, 251 s)
+  shuf9 done (16/26, 256 s)
+  shuf10 done (17/26, 260 s)
+  shuf11 done (18/26, 264 s)
+  shuf12 done (19/26, 269 s)
+  shuf13 done (20/26, 274 s)
+  shuf14 done (21/26, 278 s)
+  shuf15 done (22/26, 283 s)
+  shuf16 done (23/26, 288 s)
+  shuf17 done (24/26, 292 s)
+  shuf18 done (25/26, 296 s)
+  shuf19 done (26/26, 301 s)
+
+test3: 851 episodes on 6 days; largest relative difference to the stored forecasts (base, Hawkes, placebo) 6.0e-08
+  base done (1/26, 333 s)
+  hawkes done (2/26, 337 s)
+  off done (3/26, 341 s)
+  dayavg done (4/26, 344 s)
+  runavg done (5/26, 348 s)
+  within done (6/26, 351 s)
+  shuf0 done (7/26, 355 s)
+  shuf1 done (8/26, 359 s)
+  shuf2 done (9/26, 363 s)
+  shuf3 done (10/26, 367 s)
+  shuf4 done (11/26, 371 s)
+  shuf5 done (12/26, 376 s)
+  shuf6 done (13/26, 379 s)
+  shuf7 done (14/26, 383 s)
+  shuf8 done (15/26, 387 s)
+  shuf9 done (16/26, 391 s)
+  shuf10 done (17/26, 394 s)
+  shuf11 done (18/26, 398 s)
+  shuf12 done (19/26, 402 s)
+  shuf13 done (20/26, 405 s)
+  shuf14 done (21/26, 410 s)
+  shuf15 done (22/26, 414 s)
+  shuf16 done (23/26, 418 s)
+  shuf17 done (24/26, 422 s)
+  shuf18 done (25/26, 426 s)
+  shuf19 done (26/26, 430 s)
+
+================ objective at lambda 0.02: each variant minus the STANDARD forecast (negative = variant better) ================
+   hawkes [real Hawkes inputs]:
+           all periods: -0.0221 bps (t -3.26, 95% CI [-0.0359, -0.0087], days [-0.0329, -0.0103], same sign on 14 of 16 days)
+           fresh days only: -0.0223 bps (t -2.79, 95% CI [-0.0384, -0.0063], days [-0.0356, -0.0078], same sign on 11 of 13 days)
+      off [Hawkes inputs switched off (reweighted standard inputs only)]:
+           all periods: +0.0242 bps (t 2.27, 95% CI [+0.0041, +0.0451], days [+0.0096, +0.0396], same sign on 11 of 16 days)
+           fresh days only: +0.0260 bps (t 2.05, 95% CI [+0.0015, +0.0501], days [+0.0091, +0.0431], same sign on 10 of 13 days)
+   dayavg [Hawkes inputs = their day average]:
+           all periods: -0.0037 bps (t -0.33, 95% CI [-0.0257, +0.0182], days [-0.0191, +0.0124], same sign on 10 of 16 days)
+           fresh days only: -0.0074 bps (t -0.55, 95% CI [-0.0331, +0.0183], days [-0.0229, +0.0086], same sign on 8 of 13 days)
+   runavg [Hawkes inputs = their average of the day so far]:
+           all periods: -0.0101 bps (t -0.87, 95% CI [-0.0326, +0.0130], days [-0.0255, +0.0057], same sign on 12 of 16 days)
+           fresh days only: -0.0121 bps (t -0.88, 95% CI [-0.0384, +0.0145], days [-0.0296, +0.0068], same sign on 10 of 13 days)
+   within [Hawkes inputs minus their day average (timing only)]:
+           all periods: +0.0020 bps (t 0.33, 95% CI [-0.0105, +0.0146], days [-0.0108, +0.0160], same sign on 7 of 16 days)
+           fresh days only: +0.0065 bps (t 0.90, 95% CI [-0.0077, +0.0201], days [-0.0086, +0.0223], same sign on 7 of 13 days)
+
+================ each variant minus the REAL Hawkes forecast (negative = variant better) ================
+      off: +0.0463 bps (t 3.54, days [+0.0265, +0.0653], same sign on 13 of 16 days)
+   dayavg: +0.0184 bps (t 1.51, days [+0.0024, +0.0355], same sign on 11 of 16 days)
+   runavg: +0.0121 bps (t 0.98, days [-0.0049, +0.0289], same sign on 10 of 16 days)
+   within: +0.0241 bps (t 4.24, days [+0.0120, +0.0378], same sign on 12 of 16 days)
+
+================ 20 independent placebos (Hawkes inputs shuffled in time) ================
+  placebo minus standard forecast, all periods: mean -0.0036, sd 0.0066, range [-0.0138, +0.0084]; the placebo of the test plans (shuf0): -0.0138
+  real Hawkes minus standard forecast: -0.0221 (fresh days -0.0223); placebos at least as good as the real forecast: 0 of 20 (all periods), 1 of 20 (fresh days)
+  real Hawkes minus the AVERAGE placebo (same episodes): -0.0185 bps (t -1.51, 95% CI [-0.0426, +0.0055], days [-0.0355, -0.0019], same sign on 9 of 16 days); fresh days only -0.0140 (t -0.97)
+
+Files: /tmp/claude-0/-home-claude/91208042-d1a8-5619-8d73-7f1601c5a785/scratchpad/fd/results/tables/forecast_decomposition_comparisons.csv (+ _shuffles, _episodes); 7 min

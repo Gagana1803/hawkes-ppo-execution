@@ -1,0 +1,32 @@
+forecasts of 22 teachers on 13 training and 16 evaluation days (153 s)
+  base   : student copies teacher with R2 99.7%; objective student 1.3311, teacher 1.3309 (65 s)
+  hawkes : student copies teacher with R2 99.7%; objective student 1.3111, teacher 1.3088 (68 s)
+  shuf0  : student copies teacher with R2 99.7%; objective student 1.3167, teacher 1.3171 (71 s)
+  shuf1  : student copies teacher with R2 99.7%; objective student 1.3396, teacher 1.3394 (71 s)
+  shuf2  : student copies teacher with R2 99.6%; objective student 1.3292, teacher 1.3337 (74 s)
+  shuf3  : student copies teacher with R2 99.7%; objective student 1.3364, teacher 1.3352 (71 s)
+  shuf4  : student copies teacher with R2 99.7%; objective student 1.3260, teacher 1.3303 (72 s)
+  shuf5  : student copies teacher with R2 99.7%; objective student 1.3290, teacher 1.3342 (78 s)
+  shuf6  : student copies teacher with R2 99.7%; objective student 1.3208, teacher 1.3204 (73 s)
+  shuf7  : student copies teacher with R2 99.7%; objective student 1.3238, teacher 1.3251 (70 s)
+  shuf8  : student copies teacher with R2 99.7%; objective student 1.3320, teacher 1.3322 (71 s)
+  shuf9  : student copies teacher with R2 99.7%; objective student 1.3193, teacher 1.3190 (66 s)
+  shuf10 : student copies teacher with R2 99.7%; objective student 1.3188, teacher 1.3183 (70 s)
+  shuf11 : student copies teacher with R2 99.7%; objective student 1.3259, teacher 1.3273 (68 s)
+  shuf12 : student copies teacher with R2 99.7%; objective student 1.3252, teacher 1.3270 (67 s)
+  shuf13 : student copies teacher with R2 99.7%; objective student 1.3218, teacher 1.3263 (69 s)
+  shuf14 : student copies teacher with R2 99.7%; objective student 1.3175, teacher 1.3176 (74 s)
+  shuf15 : student copies teacher with R2 99.7%; objective student 1.3208, teacher 1.3212 (72 s)
+  shuf16 : student copies teacher with R2 99.7%; objective student 1.3312, teacher 1.3330 (67 s)
+  shuf17 : student copies teacher with R2 99.6%; objective student 1.3311, teacher 1.3303 (68 s)
+  shuf18 : student copies teacher with R2 99.6%; objective student 1.3285, teacher 1.3259 (71 s)
+  shuf19 : student copies teacher with R2 99.7%; objective student 1.3315, teacher 1.3322 (67 s)
+
+================ imitation students, lambda 0.02, 2271 episodes, 16 days ================
+  Hawkes-taught minus standard-taught student: -0.0200 bps (t -3.17, days [-0.0296, -0.0091], 14 of 16 days); teachers -0.0221
+  20 placebo-taught students minus standard-taught: mean -0.0048, sd 0.0064, range -0.0144 to +0.0085
+  placebo students at least as good as the Hawkes-taught student: 0 of 20 -> permutation p = 0.0476
+  Hawkes-taught minus the AVERAGE placebo-taught student: -0.0152 (t -1.40, days [-0.0316, +0.0002], 12 of 16 days)
+  student gain vs its teacher's gain, over the 20 placebos: correlation 0.947, mean absolute difference 0.0017 bps
+
+Files: /tmp/claude-0/-home-claude/91208042-d1a8-5619-8d73-7f1601c5a785/scratchpad/fd/results/tables\placebo_students_*.csv; 29 min

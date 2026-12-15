@@ -1,0 +1,414 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261112112705
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
+Process ID: 6664
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-09 to 2026-11-11 (3 days), final = False, started 11/12/2026 11:27:05
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (11:27:06)
+days: 2026-11-09, 2026-11-10, 2026-11-11
+downloading depth10/BTCUSDT_depth10_2026-11-09.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-09.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-09.zip ...
+downloading BTCUSDT-aggTrades-2026-11-10.zip ...
+downloading BTCUSDT-aggTrades-2026-11-11.zip ...
+
+================ summary ================
+2026-11-09 depth10 : ok (26.6 MB, checksum verified)
+2026-11-09 diffdepth : ok (153.9 MB, checksum verified)
+2026-11-09 aggTrades : ok (12.8 MB, checksum verified)
+2026-11-10 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 aggTrades : ok (13.2 MB, checksum verified)
+2026-11-11 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 aggTrades : ok (11.2 MB, checksum verified)
+
+4 PROBLEM(S) - send me this summary
+STOPPED: not every file was downloaded and verified (see the summary above). Nothing was processed.
+**********************
+Windows PowerShell transcript end
+End time: 20261112112744
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261112113030
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
+Process ID: 21632
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-09 to 2026-11-11 (3 days), final = False, started 11/12/2026 11:30:30
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (11:30:30)
+days: 2026-11-09, 2026-11-10, 2026-11-11
+
+================ summary ================
+2026-11-09 depth10 : ok (26.6 MB, checksum verified)
+2026-11-09 diffdepth : ok (153.9 MB, checksum verified)
+2026-11-09 aggTrades : ok (12.8 MB, checksum verified)
+2026-11-10 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 aggTrades : ok (13.2 MB, checksum verified)
+2026-11-11 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 aggTrades : ok (11.2 MB, checksum verified)
+
+4 PROBLEM(S) - send me this summary
+STOPPED: not every file was downloaded and verified (see the summary above). Nothing was processed.
+**********************
+Windows PowerShell transcript end
+End time: 20261112113036
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261112113056
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
+Process ID: 25100
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-09 to 2026-11-11 (3 days), final = False, started 11/12/2026 11:30:56
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (11:30:56)
+days: 2026-11-09, 2026-11-10, 2026-11-11
+
+================ summary ================
+2026-11-09 depth10 : ok (26.6 MB, checksum verified)
+2026-11-09 diffdepth : ok (153.9 MB, checksum verified)
+2026-11-09 aggTrades : ok (12.8 MB, checksum verified)
+2026-11-10 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 aggTrades : ok (13.2 MB, checksum verified)
+2026-11-11 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 aggTrades : ok (11.2 MB, checksum verified)
+
+4 PROBLEM(S) - send me this summary
+STOPPED: not every file was downloaded and verified (see the summary above). Nothing was processed.
+**********************
+Windows PowerShell transcript end
+End time: 20261112113102
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261112113105
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
+Process ID: 21688
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-09 to 2026-11-11 (3 days), final = False, started 11/12/2026 11:31:05
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (11:31:05)
+days: 2026-11-09, 2026-11-10, 2026-11-11
+
+================ summary ================
+2026-11-09 depth10 : ok (26.6 MB, checksum verified)
+2026-11-09 diffdepth : ok (153.9 MB, checksum verified)
+2026-11-09 aggTrades : ok (12.8 MB, checksum verified)
+2026-11-10 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-10 aggTrades : ok (13.2 MB, checksum verified)
+2026-11-11 depth10 : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 diffdepth : NOT ON SERVER YET (not compressed/verified there)
+2026-11-11 aggTrades : ok (11.2 MB, checksum verified)
+
+4 PROBLEM(S) - send me this summary
+STOPPED: not every file was downloaded and verified (see the summary above). Nothing was processed.
+**********************
+Windows PowerShell transcript end
+End time: 20261112113111
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261112120107
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-09 -To 2026-11-11
+Process ID: 8280
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-09 to 2026-11-11 (3 days), final = False, started 11/12/2026 12:01:07
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (12:01:07)
+days: 2026-11-09, 2026-11-10, 2026-11-11
+downloading depth10/BTCUSDT_depth10_2026-11-10.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-10.csv.gz ...
+downloading depth10/BTCUSDT_depth10_2026-11-11.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-11.csv.gz ...
+
+================ summary ================
+2026-11-09 depth10 : ok (26.6 MB, checksum verified)
+2026-11-09 diffdepth : ok (153.9 MB, checksum verified)
+2026-11-09 aggTrades : ok (12.8 MB, checksum verified)
+2026-11-10 depth10 : ok (25.7 MB, checksum verified)
+2026-11-10 diffdepth : ok (149.3 MB, checksum verified)
+2026-11-10 aggTrades : ok (13.2 MB, checksum verified)
+2026-11-11 depth10 : ok (24.8 MB, checksum verified)
+2026-11-11 diffdepth : ok (131.6 MB, checksum verified)
+2026-11-11 aggTrades : ok (11.2 MB, checksum verified)
+
+ALL FILES DOWNLOADED AND VERIFIED
+
+==== 2/4 events and order-book checks (binance_events.py)  (12:02:06)
+
+
+==== 2/4 deep order book (binance_deep_book.py)  (12:03:31)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-09 (repair_signal_day.py)  (12:09:35)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-10 (repair_signal_day.py)  (12:10:05)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-11 (repair_signal_day.py)  (12:10:30)
+
+
+==== 2/4 environment files (build_env_data.py --sets test4)  (12:10:49)
+
+
+==== 2/4 risk features (risk_features.py)  (12:11:47)
+
+
+==== 2/4 forecast features (forecast_features.py)  (12:19:54)
+
+
+==== 2/4 volatility forecasts 10/60/300 s (risk_horizons.py)  (12:22:06)
+
+
+==== 3/4 episode list of the test4 days (evaluate.py v6_warm --split test4)  (12:26:00)
+
+
+==== 3/4 T2-T4: adaptive Almgren-Chriss, Hawkes vs standard forecast (adaptive_ac.py --split test4)  (12:31:30)
+
+
+==== 3/4 T1 (primary) and T5: permutation test, 200 placebos (placebo_permutation.py --splits test4)  (12:32:16)
+
+
+==== 4/4 done  (12:50:38)
+INTERIM LOOK FINISHED (50 min): descriptive only, no decision (TEST_PLAN_4.md).
+Send me results\test4_run_log.txt
+**********************
+Windows PowerShell transcript end
+End time: 20261112125038
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261123200229
+Username: DESKTOP-S7OSTOS\HP
+RunAs User: DESKTOP-S7OSTOS\HP
+Configuration Name: 
+Machine: DESKTOP-S7OSTOS (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File src\run_test4.ps1 -Server ubuntu@51.20.6.97 -From 2026-11-12 -To 2026-11-20 -Final
+Process ID: 8288
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+== fourth test, days 2026-11-12 to 2026-11-20 (9 days), final = True, started 11/23/2026 20:02:29
+== git commit of the code used:
+
+
+
+==== 1/4 download and verify (fetch_days.ps1)  (20:02:30)
+days: 2026-11-12, 2026-11-13, 2026-11-14, 2026-11-15, 2026-11-16, 2026-11-17, 2026-11-18, 2026-11-19, 2026-11-20
+downloading depth10/BTCUSDT_depth10_2026-11-12.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-12.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-12.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-13.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-13.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-13.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-14.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-14.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-14.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-15.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-15.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-15.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-16.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-16.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-16.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-17.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-17.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-17.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-18.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-18.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-18.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-19.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-19.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-19.zip ...
+downloading depth10/BTCUSDT_depth10_2026-11-20.csv.gz ...
+downloading diffdepth/BTCUSDT_diffdepth_2026-11-20.csv.gz ...
+downloading BTCUSDT-aggTrades-2026-11-20.zip ...
+
+================ summary ================
+2026-11-12 depth10 : ok (25.7 MB, checksum verified)
+2026-11-12 diffdepth : ok (140.4 MB, checksum verified)
+2026-11-12 aggTrades : ok (12.6 MB, checksum verified)
+2026-11-13 depth10 : ok (30.3 MB, checksum verified)
+2026-11-13 diffdepth : ok (190.6 MB, checksum verified)
+2026-11-13 aggTrades : ok (22.9 MB, checksum verified)
+2026-11-14 depth10 : ok (30.5 MB, checksum verified)
+2026-11-14 diffdepth : ok (207.4 MB, checksum verified)
+2026-11-14 aggTrades : ok (29.9 MB, checksum verified)
+2026-11-15 depth10 : ok (29.5 MB, checksum verified)
+2026-11-15 diffdepth : ok (200.2 MB, checksum verified)
+2026-11-15 aggTrades : ok (27.3 MB, checksum verified)
+2026-11-16 depth10 : ok (28.1 MB, checksum verified)
+2026-11-16 diffdepth : ok (179.5 MB, checksum verified)
+2026-11-16 aggTrades : ok (16 MB, checksum verified)
+2026-11-17 depth10 : ok (28.3 MB, checksum verified)
+2026-11-17 diffdepth : ok (175.8 MB, checksum verified)
+2026-11-17 aggTrades : ok (17 MB, checksum verified)
+2026-11-18 depth10 : ok (28.7 MB, checksum verified)
+2026-11-18 diffdepth : ok (162.5 MB, checksum verified)
+2026-11-18 aggTrades : ok (12.9 MB, checksum verified)
+2026-11-19 depth10 : ok (30.6 MB, checksum verified)
+2026-11-19 diffdepth : ok (175.9 MB, checksum verified)
+2026-11-19 aggTrades : ok (13.8 MB, checksum verified)
+2026-11-20 depth10 : ok (38.3 MB, checksum verified)
+2026-11-20 diffdepth : ok (228.8 MB, checksum verified)
+2026-11-20 aggTrades : ok (25.5 MB, checksum verified)
+
+ALL FILES DOWNLOADED AND VERIFIED
+
+==== 2/4 events and order-book checks (binance_events.py)  (20:15:46)
+
+
+==== 2/4 deep order book (binance_deep_book.py)  (20:23:43)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-12 (repair_signal_day.py)  (20:58:36)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-13 (repair_signal_day.py)  (20:59:32)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-14 (repair_signal_day.py)  (21:00:05)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-15 (repair_signal_day.py)  (21:00:43)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-16 (repair_signal_day.py)  (21:01:18)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-17 (repair_signal_day.py)  (21:01:47)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-18 (repair_signal_day.py)  (21:02:19)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-19 (repair_signal_day.py)  (21:02:48)
+
+
+==== 2/4 signal features from the saved Hawkes model, 2026-11-20 (repair_signal_day.py)  (21:03:18)
+
+
+==== 2/4 environment files (build_env_data.py --sets test4)  (21:03:54)
+
+
+==== 2/4 risk features (risk_features.py)  (21:10:15)
+
+
+==== 2/4 forecast features (forecast_features.py)  (21:26:22)
+
+
+==== 2/4 volatility forecasts 10/60/300 s (risk_horizons.py)  (21:30:44)
+
+
+==== 2/4 student inputs (teacher.py --prepare)  (21:37:03)
+
+
+==== 3/4 episode list of the test4 days (evaluate.py v6_warm --split test4)  (21:43:43)
+
+
+==== 3/4 T2-T4: adaptive Almgren-Chriss, Hawkes vs standard forecast (adaptive_ac.py --split test4)  (22:38:23)
+
+
+==== 3/4 T1 (primary) and T5: permutation test, 200 placebos (placebo_permutation.py --splits test4)  (22:51:05)
+
+
+==== 3/4 T5 (addendum): teacher and students (evaluate.py v7_teacher --teachers --split test4)  (23:31:08)
+
+
+==== 4/4 done  (23:42:23)
+FINAL TEST FINISHED (220 min): this is the result that decides T1-T5.
+Send me results\test4_run_log.txt
+**********************
+Windows PowerShell transcript end
+End time: 20261123234223
+**********************
